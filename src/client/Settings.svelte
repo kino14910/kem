@@ -1,0 +1,165 @@
+<script module lang="ts">
+  // A new settings page must wait for writes queued by the previous one.
+  let appearanceWrites = Promise.resolve();
+</script>
+
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Moon from '@lucide/svelte/icons/moon';
+  import Sun from '@lucide/svelte/icons/sun';
+  import {
+    appearanceDefaults,
+    minFontSize,
+    maxFontSize,
+    type Appearance,
+  } from '../shared/appearance';
+  import { applyAppearance, resolveTheme, themes } from './appearance';
+  import ProxySettings from './ProxySettings.svelte';
+  import WorkbenchSwitch from './WorkbenchSwitch.svelte';
+
+  const maxFontFamilyLength = 200;
+  let appearance = $state.raw<Appearance>();
+  let fontFamily = $state('');
+  let appearanceError = $state('');
+  let disposed = false;
+
+  async function loadAppearance() {
+    appearanceError = '';
+    try {
+      await appearanceWrites;
+      const settings = await window.kemDesktop.getAppearance();
+      if (disposed) return;
+      const next = {
+        ...settings,
+        'workbench.colorTheme': resolveTheme(settings['workbench.colorTheme']),
+      };
+      applyAppearance(next);
+      appearance = next;
+      fontFamily = next['window.fontFamily'];
+    } catch (cause) {
+      if (!disposed) {
+        appearanceError = cause instanceof Error ? cause.message : String(cause);
+      }
+    }
+  }
+
+  function saveAppearance(next: Appearance) {
+    appearanceError = '';
+    appearanceWrites = appearanceWrites
+      .then(async () => {
+        // A newer snapshot includes these edits, so skip superseded queued writes.
+        if (appearance === next) await window.kemDesktop.setAppearance(next);
+      })
+      .catch((cause: unknown) => {
+        if (!disposed && appearance === next) {
+          appearanceError = cause instanceof Error ? cause.message : String(cause);
+        }
+      });
+  }
+
+  function updateAppearance<K extends keyof Appearance>(
+    key: K,
+    value: Appearance[K],
+  ) {
+    if (!appearance || appearance[key] === value) return;
+    const next = { ...appearance, [key]: value };
+    appearance = next;
+    applyAppearance(next);
+    saveAppearance(next);
+  }
+
+  function retryAppearance() {
+    if (appearance) saveAppearance(appearance);
+    else void loadAppearance();
+  }
+
+  onMount(() => {
+    void loadAppearance();
+    return () => {
+      disposed = true;
+    };
+  });
+</script>
+
+<div class="heading"><h1>设置</h1></div>
+<section class="panel preferences" aria-labelledby="appearance-title">
+  <h2 id="appearance-title">界面外观</h2>
+  <fieldset class="mt-4" disabled={!appearance}>
+    <label for="ui-theme">主题</label>
+    <select
+      id="ui-theme"
+      class="select"
+      value={appearance?.['workbench.colorTheme'] ??
+        appearanceDefaults['workbench.colorTheme']}
+      onchange={({ currentTarget }) =>
+        updateAppearance('workbench.colorTheme', currentTarget.value)}
+    >
+      {#each themes as name (name)}<option value={name}>{name}</option>{/each}
+    </select>
+    <WorkbenchSwitch
+      label="深色模式"
+      showLabel
+      checked={appearance?.['workbench.darkMode'] ??
+        appearanceDefaults['workbench.darkMode']}
+      disabled={!appearance}
+      onCheckedChange={(checked) => updateAppearance('workbench.darkMode', checked)}
+    >
+      {#snippet thumb(checked)}
+        {#if checked}
+          <Moon size={14} fill="none" aria-hidden="true" />
+        {:else}
+          <Sun size={14} fill="none" aria-hidden="true" />
+        {/if}
+      {/snippet}
+    </WorkbenchSwitch>
+    <WorkbenchSwitch
+      label="紧凑模式"
+      showLabel
+      checked={appearance?.['workbench.compactMode'] ??
+        appearanceDefaults['workbench.compactMode']}
+      disabled={!appearance}
+      onCheckedChange={(checked) => updateAppearance('workbench.compactMode', checked)}
+    />
+    <small>收窄导航栏，仅显示图标。</small>
+    <label for="ui-font-size">界面字号（px）</label>
+    <input
+      id="ui-font-size"
+      class="input"
+      type="number"
+      min={minFontSize}
+      max={maxFontSize}
+      step="1"
+      required
+      value={appearance?.['window.fontSize'] ??
+        appearanceDefaults['window.fontSize']}
+      oninput={({ currentTarget }) => {
+        const size = currentTarget.valueAsNumber;
+        if (Number.isInteger(size) && size >= minFontSize && size <= maxFontSize) {
+          updateAppearance('window.fontSize', size);
+        }
+      }}
+    />
+    <label for="ui-font-family">界面字体</label>
+    <input
+      id="ui-font-family"
+      class="input"
+      placeholder="应用默认字体"
+      maxlength={maxFontFamilyLength}
+      value={fontFamily}
+      oninput={({ currentTarget }) => {
+        fontFamily = currentTarget.value;
+        if (fontFamily.length <= maxFontFamilyLength) {
+          updateAppearance('window.fontFamily', fontFamily.trim());
+        }
+      }}
+    />
+    <small>输入已安装的字体名称，留空可恢复默认字体。</small>
+  </fieldset>
+  {#if appearanceError}
+    <p role="alert">
+      {appearance ? '无法保存外观设置' : '无法读取外观设置'} · {appearanceError}
+    </p>
+    <button type="button" class="btn preset-tonal-surface" onclick={retryAppearance}>重试</button>
+  {/if}
+</section>
+<ProxySettings />

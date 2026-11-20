@@ -1,0 +1,256 @@
+<script lang="ts">
+  import { Menu, Popover, Portal, Tabs } from '@skeletonlabs/skeleton-svelte';
+  import Database from '@lucide/svelte/icons/database';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import Power from '@lucide/svelte/icons/power';
+  import PowerOff from '@lucide/svelte/icons/power-off';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import DiscoverPlugins from './DiscoverPlugins.svelte';
+  import MarketSources from './MarketSources.svelte';
+  import type { MarketClient } from './market';
+  import type { PluginInfo } from '../shared/protocol';
+  import { description, metadataRows, stateLabel } from './plugin-display';
+
+  let { plugins, busy, market, onInstall, onInstallLocal, onToggle, onToggleAll, onUninstall, supportsMarketWindows }: {
+    plugins: PluginInfo[];
+    busy: boolean;
+    supportsMarketWindows: boolean;
+    onUninstall: (id: string, version: string) => Promise<void>;
+    market: MarketClient;
+    onInstall: MarketClient['install'];
+    onInstallLocal: (file: File) => Promise<void>;
+    onToggle: (id: string, enabled: boolean) => Promise<void>;
+    onToggleAll: (enabled: boolean) => Promise<void>;
+  } = $props();
+
+  function sourceLabel(plugin: PluginInfo) {
+    if (plugin.source === 'local') return '本地插件包';
+    return plugin.managed ? 'Marketplace' : plugin.source === 'builtin' ? 'KEM built-in' : 'plugins.json';
+  }
+
+  let tab = $state('installed');
+  let query = $state('');
+  let selectedId = $state<string>();
+  let needle = $derived(query.trim().toLowerCase());
+  let results = $derived(plugins.filter(plugin =>
+    `${plugin.id} ${plugin.entry} ${description(plugin)}`.toLowerCase().includes(needle)
+  ));
+  let selected = $derived(results.find(plugin => plugin.id === selectedId) ?? results[0]);
+  let enabledCount = $derived(plugins.filter(plugin => plugin.enabled).length);
+  let sourcesOpen = $state(false);
+  let sourcesRevision = $state(0);
+
+  let localFile = $state<File>();
+  function chooseFile(input: HTMLInputElement) {
+    localFile = input.files?.[0];
+    input.value = '';
+  }
+  async function importFile() {
+    if (!localFile || busy) return;
+    const file = localFile;
+    localFile = undefined;
+    tab = 'installed';
+    query = '';
+    await onInstallLocal(file);
+  }
+
+  function selectMenuItem(value: string) {
+    if (value === 'sources') sourcesOpen = true;
+    else void onToggleAll(value === 'enable');
+  }
+</script>
+
+<Tabs value={tab} onValueChange={({ value }) => tab = value}>
+  <div class="shell">
+    <aside class="catalog" aria-label="插件列表">
+      <header class="catalog-header">
+        <h2>Plugins</h2>
+        <div class="header-actions">
+          <label class="link import-link">
+            导入本地插件
+            <input class="sr-only" type="file" accept=".tgz" disabled={busy} onchange={(event) => chooseFile(event.currentTarget)} />
+          </label>
+          <button class="icon-button" type="button" aria-label="刷新" title="刷新" onclick={() => tab = 'discover'}>
+            <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+          <Popover open={sourcesOpen} onOpenChange={({ open }) => sourcesOpen = open} positioning={{ placement: 'bottom-end' }}>
+            <Popover.Anchor class="flex">
+              <Menu positioning={{ placement: 'bottom-end' }} onSelect={({ value }) => selectMenuItem(value)}>
+                <Menu.Trigger>
+                  {#snippet element(attributes)}
+                    <button {...attributes} class="icon-button" type="button" aria-label="更多" title="更多">
+                      <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+                  {/snippet}
+                </Menu.Trigger>
+                <Portal>
+                  <Menu.Positioner>
+                    <Menu.Content class="plugin-menu">
+                      <Menu.Item value="enable" disabled={busy || !plugins.length || enabledCount === plugins.length}>
+                        <Power size={14} strokeWidth={1.6} aria-hidden="true" />
+                        <Menu.ItemText>启用所有扩展</Menu.ItemText>
+                      </Menu.Item>
+                      <Menu.Item value="disable" disabled={busy || !enabledCount}>
+                        <PowerOff size={14} strokeWidth={1.6} aria-hidden="true" />
+                        <Menu.ItemText>禁用所有已安装的扩展</Menu.ItemText>
+                      </Menu.Item>
+                      <Menu.Separator />
+                      <Menu.Item value="sources">
+                        <Database size={14} strokeWidth={1.6} aria-hidden="true" />
+                        <Menu.ItemText>管理索引源</Menu.ItemText>
+                      </Menu.Item>
+                    </Menu.Content>
+                  </Menu.Positioner>
+                </Portal>
+              </Menu>
+            </Popover.Anchor>
+            <Portal>
+              <Popover.Positioner>
+                <Popover.Content class="plugin-sources">
+                  <h3>索引源</h3>
+                  <MarketSources {market} open={sourcesOpen} onchange={() => sourcesRevision += 1} />
+                </Popover.Content>
+              </Popover.Positioner>
+            </Portal>
+          </Popover>
+        </div>
+      </header>
+      {#if localFile}
+        <div class="import-confirm">
+          <p>安装 <strong>{localFile.name}</strong>？插件将在本机运行代码，请确认你信任其来源。</p>
+          <button type="button" class="link" disabled={busy} onclick={importFile}>确认安装</button>
+          <button type="button" class="link" onclick={() => localFile = undefined}>取消</button>
+        </div>
+      {/if}
+      <input class="input search" type="search" aria-label="搜索插件" placeholder="Search installed and marketplace plugins" bind:value={query} />
+      <Tabs.List class="grid grid-cols-2" aria-label="插件管理">
+        <Tabs.Trigger class="btn-xs gap-1 px-1.5 data-selected:preset-tonal-brand" value="installed">
+          INSTALLED <span>{results.length}</span>
+        </Tabs.Trigger>
+        <Tabs.Trigger class="btn-xs gap-1 px-1.5 data-selected:preset-tonal-brand" value="discover">
+          MARKETPLACE <RefreshCw size={12} aria-hidden="true" />
+        </Tabs.Trigger>
+      </Tabs.List>
+      <Tabs.Content value="installed">
+        <div class="flex min-w-0 flex-col gap-2.5">
+          <div class="cards">
+            {#each results as plugin (plugin.id)}
+              <button class="plugin-card" aria-current={selected?.id === plugin.id ? 'true' : undefined} onclick={() => selectedId = plugin.id}>
+                <span class="card-title">
+                  <strong>{plugin.id}</strong>
+                  <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError}>{stateLabel(plugin)}</span>
+                </span>
+                <span class="card-source">{sourceLabel(plugin)}</span>
+                <span class="card-desc">{description(plugin)}</span>
+              </button>
+            {/each}
+          </div>
+          {#if !results.length}
+            <p class="empty" role="status">{plugins.length ? 'No plugins match your search.' : 'No plugins installed.'}</p>
+            <button class="link" type="button" onclick={() => tab = 'discover'}>Install from marketplace…</button>
+            {#if needle}<button class="link" type="button" onclick={() => query = ''}>清除搜索</button>{/if}
+          {/if}
+        </div>
+      </Tabs.Content>
+      <Tabs.Content value="discover">
+        <p class="empty">Browse plugins from the configured market indexes.</p>
+      </Tabs.Content>
+    </aside>
+
+    <section class="detail-pane" aria-label="插件详情">
+      {#if tab === 'installed'}
+        {#if selected}
+          {@const plugin = selected}
+          <article class="detail-card">
+            <header class="detail-header">
+              <div class="detail-title">
+                <h3>{plugin.id}</h3>
+                <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError}>{stateLabel(plugin)}</span>
+              </div>
+              <code class="id-chip">{plugin.id}</code>
+            </header>
+            <p class="detail-desc">{description(plugin)}</p>
+            <dl class="detail-meta">
+              {#each metadataRows(plugin.metadata?.version, plugin.metadata) as row (row.label)}
+                <dt>{row.label}</dt><dd>{row.value}</dd>
+              {/each}
+            </dl>
+            <section class="detail-section">
+              <h4>TAGS</h4>
+              <ul class="chips"><li class="chip">{plugin.source}</li><li class="chip">{plugin.state}</li><li class="chip">{plugin.enabled ? 'enabled' : 'disabled'}</li></ul>
+            </section>
+            <footer class="detail-actions">
+              <button
+                type="button"
+                class="btn preset-tonal-surface"
+                disabled={busy}
+                onclick={() => void onToggle(plugin.id, !plugin.enabled)}
+              >{plugin.enabled ? 'Disable plugin' : 'Enable plugin'}</button>
+              {#if plugin.managed && plugin.metadata}
+                {@const version = plugin.metadata.version}
+                <button type="button" class="link" disabled={busy} onclick={() => void onUninstall(plugin.id, version)}>卸载</button>
+              {/if}
+            </footer>
+          </article>
+        {:else}
+          <article class="detail-card empty-detail">Select a plugin to view details.</article>
+        {/if}
+      {:else}
+        {#if !supportsMarketWindows}<p class="empty" role="status">当前 Host 未提供市场插件窗口支持。</p>{/if}
+        {#key sourcesRevision}
+          <DiscoverPlugins {market} {busy} {onInstall} />
+        {/key}
+      {/if}
+    </section>
+  </div>
+</Tabs>
+
+<style>
+  .shell { display: grid; grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+  .catalog { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
+  .catalog-header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .catalog-header h2 { font-size: 1rem; font-weight: 650; }
+  .import-link:focus-within { outline: 2px solid currentColor; }
+  .import-link { align-self: center; }
+  .import-confirm { font-size: .8rem; overflow-wrap: anywhere; }
+  .import-confirm button { margin-inline-end: .75rem; }
+  .header-actions { display: flex; gap: .35rem; }
+  :global(.plugin-menu) { z-index: 30; min-width: 12.5rem; padding: .3rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--panel-bg); box-shadow: 0 14px 32px rgb(0 0 0 / .22); }
+  :global(.plugin-menu [role='menuitem']) { display: flex; align-items: center; gap: .45rem; padding: .45rem .55rem; border-radius: .4rem; font-size: .82rem; cursor: pointer; }
+  :global(.plugin-menu [role='menuitem'][data-highlighted]) { color: var(--accent); background: light-dark(var(--color-surface-200), var(--color-surface-800)); }
+  :global(.plugin-menu [role='menuitem'][data-disabled]) { opacity: .45; cursor: not-allowed; }
+  :global(.plugin-menu [role='separator']) { height: 1px; margin: .3rem 0; border: 0; background: var(--line); }
+  :global(.plugin-sources) { z-index: 30; width: min(22rem, calc(100vw - 2rem)); padding: .85rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--panel-bg); box-shadow: 0 16px 36px rgb(0 0 0 / .24); }
+  :global(.plugin-sources h3) { margin-bottom: .6rem; font-size: .82rem; font-weight: 650; }
+  .icon-button { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: .5rem; color: var(--muted); cursor: pointer; }
+  .icon-button:hover { background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--accent); }
+  .search { width: 100%; }
+  .cards { display: flex; flex-direction: column; gap: .5rem; }
+  .plugin-card { display: flex; flex-direction: column; gap: .25rem; width: 100%; padding: .7rem .75rem; border: 1px solid var(--line); border-radius: .55rem; background: light-dark(var(--color-surface-50), var(--color-surface-900)); text-align: start; cursor: pointer; }
+  .plugin-card:hover { border-color: var(--accent); }
+  .plugin-card[aria-current='true'] { border-color: var(--accent); background: light-dark(var(--color-primary-100), var(--color-primary-950)); }
+  .card-title { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .card-title strong { min-width: 0; font-size: .88rem; font-weight: 650; overflow-wrap: anywhere; }
+  .card-source { font-size: .7rem; color: var(--muted); }
+  .card-desc { display: -webkit-box; overflow: hidden; font-size: .78rem; line-height: 1.35; color: var(--muted); line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .badge { flex-shrink: 0; padding: .15rem .5rem; border-radius: 1rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .7rem; white-space: nowrap; }
+  .badge[data-active='true'] { color: var(--accent); }
+  .empty { font-size: .78rem; color: var(--muted); }
+  .link { color: var(--accent); font-size: .78rem; text-decoration: underline; cursor: pointer; }
+  .detail-pane { min-width: 0; }
+  .detail-card { display: flex; flex-direction: column; gap: .9rem; padding: 1.1rem; border: 1px solid var(--line); border-radius: .85rem; background: var(--panel-bg); }
+  .empty-detail { color: var(--muted); font-size: .85rem; }
+  .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+  .detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+  .detail-title h3 { min-width: 0; font-size: 1.05rem; font-weight: 650; overflow-wrap: anywhere; }
+  .id-chip { align-self: flex-start; padding: .2rem .45rem; border-radius: .35rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .72rem; overflow-wrap: anywhere; }
+  .detail-desc { font-size: .9rem; line-height: 1.5; }
+  .detail-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .75rem; font-size: .78rem; }
+  .detail-meta dt { color: var(--muted); }
+  .detail-meta dd { min-width: 0; overflow-wrap: anywhere; }
+  .detail-section h4 { margin-bottom: .5rem; color: var(--muted); font-size: .7rem; font-weight: 650; letter-spacing: .09em; }
+  .chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+  .chip { padding: .2rem .55rem; border-radius: .4rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .72rem; }
+  .detail-actions { display: flex; align-items: center; gap: .65rem; padding-top: .9rem; border-top: 1px solid var(--line); font-size: .8rem; }
+  @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } }
+</style>
