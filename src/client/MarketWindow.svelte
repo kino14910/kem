@@ -1,14 +1,11 @@
 <script lang="ts">
   import { connectMarketWindow } from './market-window';
 
-  import type { BottomBar } from './bottom-bar';
-
-  let { id, version, label, visible, onBottomBar }: {
+  let { id, version, label, visible }: {
     id: string;
     version: string;
     label: string;
     visible: boolean;
-    onBottomBar: (id: string, bar: BottomBar | null) => void;
   } = $props();
   let status = $state('正在加载插件页面…');
 
@@ -20,7 +17,7 @@
     function loaded() {
       revoke?.();
       if (frame.contentWindow) {
-        revoke = connectMarketWindow(frame.contentWindow, desktop.contributions, (bar) => onBottomBar(id, bar));
+        revoke = connectMarketWindow(frame.contentWindow, desktop.contributions);
         status = '';
       }
     }

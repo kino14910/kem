@@ -4,8 +4,6 @@
   import { SvelteMap } from 'svelte/reactivity';
   import Puzzle from '@lucide/svelte/icons/puzzle';
   import MarketWindow from './MarketWindow.svelte';
-  import PluginBottomBar from './PluginBottomBar.svelte';
-  import type { BottomBar } from './bottom-bar';
   import TitleBar from './TitleBar.svelte';
   import NavRail from './NavRail.svelte';
   import type { NavRailService } from './nav-rail';
@@ -43,11 +41,6 @@
     ) : [];
   }
   let windows = $derived(activeWindows(snapshot));
-  const bars = new SvelteMap<string, BottomBar>();
-  function onBottomBar(id: string, bar: BottomBar | null) {
-    if (bar) bars.set(id, bar);
-    else bars.delete(id);
-  }
   const registered = new SvelteMap<string, { label: string; dispose: () => Promise<void> }>();
 
   function applySnapshot(next: RuntimeSnapshot | null) {
@@ -143,7 +136,7 @@
 <NavRail {rail} />
 <main>
   {#each windows as plugin (JSON.stringify([plugin.id, plugin.version]))}
-    <MarketWindow {...plugin} {onBottomBar} visible={$rail.active?.id === windowId(plugin.id)} />
+    <MarketWindow {...plugin} visible={$rail.active?.id === windowId(plugin.id)} />
   {/each}
   {#if Page}<Page />{:else if !marketPage}
   {#if !pluginsPage}
@@ -174,11 +167,3 @@
   {/if}
 </main>
 </div>
-{#if bars.size}
-  <footer class="plugin-bars">
-    {#each windows as plugin (plugin.id)}
-      {@const bar = bars.get(plugin.id)}
-      {#if bar}<PluginBottomBar label={plugin.label} {bar} />{/if}
-    {/each}
-  </footer>
-{/if}

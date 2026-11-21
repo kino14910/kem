@@ -1,4 +1,3 @@
-import { readBottomBar, type BottomBar } from './bottom-bar';
 import {
   validateMenu,
   type ContributionBridge,
@@ -9,7 +8,6 @@ import {
 export function connectMarketWindow(
   child: Window,
   bridge: ContributionBridge,
-  setBottomBar: (bar: BottomBar | null) => void,
 ) {
   const { port1, port2 } = new MessageChannel();
   let alive = true;
@@ -58,24 +56,6 @@ export function connectMarketWindow(
 
   port1.onmessage = ({ data }) => {
     if (!alive || !data || typeof data !== 'object') return;
-    if (data.type === 'bottom-bar') {
-      if (data.bar === null) setBottomBar(null);
-      else {
-        try {
-          const bar = readBottomBar(data.bar);
-          setBottomBar({
-            ...bar,
-            activate(id, value) {
-              if (alive)
-                port1.postMessage({ type: 'bottom-bar-action', id, value });
-            },
-          });
-        } catch {
-          /* Ignore malformed contributions from the sandbox. */
-        }
-      }
-      return;
-    }
     if (data.type === 'menu') {
       try {
         nextMenu = validateMenu(data.items);
@@ -94,18 +74,13 @@ export function connectMarketWindow(
 
   function close() {
     alive = false;
-    setBottomBar(null);
     port1.close();
     unsubscribe();
     void opening?.then((scope) => bridge.close(scope)).catch(() => {});
   }
   try {
     // A sandboxed document has an opaque origin, so the destination must be *.
-    child.postMessage(
-      { type: 'kem:init', capabilities: { bottomBar: 1 } },
-      '*',
-      [port2],
-    );
+    child.postMessage({ type: 'kem:init' }, '*', [port2]);
   } catch (error) {
     port2.close();
     close();

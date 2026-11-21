@@ -36,17 +36,13 @@ Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node
 
 Electron 将页面装入 `sandbox="allow-scripts"` 的独立 iframe。页面没有 KEM preload、Host 地址、token 或包的文件系统路径。窗口禁止子页面访问远程网络、打开弹窗及跳转。托盘和浮窗由主窗口转发，Node Host 模块仍按可信代码执行。
 
-子页面在加载时注册 `message` 监听器。父页面在 iframe `load` 时发送 `{type:'kem:init',capabilities:{bottomBar:1}}` 和一个 `MessageChannel` port。子页面校验 `event.source === parent` 后从 `event.ports[0]` 取得端口。端口消息如下。
+子页面在加载时注册 `message` 监听器。父页面在 iframe `load` 时发送 `{type:'kem:init'}` 和一个 `MessageChannel` port。子页面校验 `event.source === parent` 后从 `event.ports[0]` 取得端口。端口消息如下。
 
 | 方向 | 消息 |
 | --- | --- |
 | 插件 → 父 | `{type:'menu',items:[{id,label,enabled?}]}`，替换当前页面的托盘项。空数组清除，最多 32 项。 |
 | 插件 → 父 | `{type:'caption',text}`，更新最多 2048 字符的纯文本浮窗。`null` 关闭。 |
 | 父 → 插件 | `{type:'action',id}`，转发当前作用域中启用的托盘操作。 |
-| 插件 → 父 | `{type:'bottom-bar',bar:{text,controls}}`，替换本窗口的底栏。传 `bar:null` 撤下。 |
-| 父 → 插件 | `{type:'bottom-bar-action',id,value?}`，按钮回传 ID，百分比滑块同时回传整数值。 |
-
-当 `event.data.capabilities?.bottomBar === 1` 时，插件可把控件移至工作区底部。每个窗口可显示一条底栏，`text` 最多 512 字符，`controls` 最多 8 项。每项沿用托盘操作的 `id`、`label` 和可选 `enabled`。按钮指定 `kind:'button'`，可用布尔值 `pressed` 表示开关状态。滑块指定 `kind:'percent'` 和 0 至 100 的整数 `value`。插件处理操作后重新发送当前状态。切页保留底栏，窗口释放时宿主自动移除底栏。
 
 导航切换保留页面实例。停用、升级、卸载或销毁主窗口会关闭端口和桌面作用域并移除 iframe。升级换用新实例，当前曲库与播放位置需重新选择。离线重启可从已安装版本恢复窗口。未提供 `marketWindows: 1` 的旧 Host 在市场页显示缺少窗口支持提示。卸载移除当前版本及安装记录，保留启停偏好和先前升级留下的安装目录。
 

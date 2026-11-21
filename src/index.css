@@ -118,12 +118,8 @@ button:focus-visible {
 
 #app {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100dvh;
-}
-.plugin-bars {
-  max-height: 40dvh;
-  overflow: auto;
 }
 .workspace {
   display: grid;
