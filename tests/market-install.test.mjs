@@ -17,7 +17,6 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startGateway } from '../src/host/gateway.ts';
-import { MAX_MARKET_CLIENT_BYTES } from '../src/host/market-install.ts';
 import { bootHost } from '../src/host/runtime.ts';
 
 const require = createRequire(import.meta.url);
@@ -136,7 +135,9 @@ async function fixture(t, { explicitCli = false, pluginId = id } = {}) {
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, 'package.json'), JSON.stringify(manifest));
     for (const [file, source] of Object.entries(files)) {
-      await writeFile(join(folder, file), source);
+      const path = join(folder, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, source);
     }
     const archive = join(scratch, 'package.tgz');
     await tar.c({ cwd: scratch, file: archive, gzip: true }, ['package']);
@@ -221,15 +222,25 @@ function entry(runtime) {
 
 test('serializes market installs and upgrades, retains old files, and activates on reboot', async (t) => {
   const f = await fixture(t);
-  const client = { entry: './client.js', label: 'Player' };
+  const client = { root: './dist', entry: './client.js', label: 'Player' };
+  const entryCode = 'export { default } from "./chunks/player.js";';
+  const firstCode = 'export default "v1";';
+  const nextCode = 'export default "v2";';
+  const image = Buffer.from([0, 128, 255, 10]);
+  const files = (chunk) => ({
+    'dist/client.js': entryCode,
+    'dist/chunks/player.js': chunk,
+    'dist/assets/player.png': image,
+  });
   const first = await f.plugin('1.0.0', {
     kem: { client },
-    files: { 'client.js': 'export default "v1";' },
+    files: files(firstCode),
   });
   const next = await f.plugin('2.0.0', {
-    kem: { client },
-    files: { 'client.js': 'export default "v2";' },
+    kem: { client: { ...client, requires: ['diagnostics'] } },
+    files: files(nextCode),
   });
+  let firstRevision, nextRevision;
   const manual = '[{"id":"manual","name":"./manual.mjs","disabled":true}]';
   await writeFile(f.manual, manual);
   const runtime = await bootHost(f.file);
@@ -241,15 +252,41 @@ test('serializes market installs and upgrades, retains old files, and activates 
       runtime.installMarket(first),
     ]);
     assert.equal(result.plugins.find((p) => p.id === id).state, 'active');
+    firstRevision = entry(runtime).client.revision;
+    assert.match(firstRevision, /^[a-f0-9]{64}$/);
     assert.deepEqual(entry(runtime).client, {
+      entry: 'client.js',
       label: 'Player',
       version: '1.0.0',
+      revision: firstRevision,
     });
-    assert.equal(
-      await runtime.clientBundle(id, '1.0.0'),
-      'export default "v1";',
+    assert.deepEqual(
+      await runtime.clientResource(id, '1.0.0', firstRevision, 'client.js'),
+      {
+        bytes: Buffer.from(entryCode),
+        contentType: 'text/javascript; charset=utf-8',
+      },
     );
-    assert.equal(await runtime.clientBundle(id, '2.0.0'), undefined);
+    assert.deepEqual(
+      await runtime.clientResource(
+        id,
+        '1.0.0',
+        firstRevision,
+        'chunks/player.js',
+      ),
+      {
+        bytes: Buffer.from(firstCode),
+        contentType: 'text/javascript; charset=utf-8',
+      },
+    );
+    assert.equal(
+      await runtime.clientResource(id, '1.0.0', '0'.repeat(64), 'client.js'),
+      undefined,
+    );
+    assert.equal(
+      await runtime.clientResource(id, '2.0.0', firstRevision, 'client.js'),
+      undefined,
+    );
     assert.deepEqual(runtime.marketInstalled(), { [id]: '1.0.0' });
     assert.equal(await readFile(f.events, 'utf8'), 'start 1.0.0 dependency\n');
     assert.match(
@@ -265,7 +302,10 @@ test('serializes market installs and upgrades, retains old files, and activates 
     await assert.rejects(readFile(f.lifecycle), { code: 'ENOENT' });
 
     await runtime.setEnabled(id, false);
-    assert.equal(await runtime.clientBundle(id, '1.0.0'), undefined);
+    assert.equal(
+      await runtime.clientResource(id, '1.0.0', firstRevision, 'client.js'),
+      undefined,
+    );
     const upgrade = runtime.installMarket(next);
     const enable = runtime.setEnabled(id, true);
     assert.equal(
@@ -276,6 +316,9 @@ test('serializes market installs and upgrades, retains old files, and activates 
       (await enable).plugins.find((p) => p.id === id).state,
       'active',
     );
+    nextRevision = entry(runtime).client.revision;
+    // The entry bytes never changed; the nested module changed the revision.
+    assert.notEqual(nextRevision, firstRevision);
     const [updated] = await json(f.inventory);
     assert.notEqual(updated.directory, prior.directory);
     assert.equal(
@@ -306,67 +349,161 @@ test('serializes market installs and upgrades, retains old files, and activates 
       'disabled',
     );
     assert.equal(f.requests.length, requests);
-    assert.equal(await reopened.clientBundle(id, '1.0.0'), undefined);
-    assert.equal(
-      await reopened.clientBundle(id, '2.0.0'),
-      'export default "v2";',
+    assert.deepEqual(entry(reopened).client, {
+      entry: 'client.js',
+      label: 'Player',
+      version: '2.0.0',
+      revision: nextRevision,
+      requires: ['diagnostics'],
+    });
+    assert.deepEqual(
+      reopened.snapshot().clientGraph.entries.find((row) => row.id === id),
+      {
+        id,
+        kind: 'market',
+        version: '2.0.0',
+        revision: nextRevision,
+        requires: ['diagnostics'],
+      },
     );
+    assert.equal(
+      await reopened.clientResource(id, '1.0.0', firstRevision, 'client.js'),
+      undefined,
+    );
+    assert.deepEqual(
+      await reopened.clientResource(
+        id,
+        '2.0.0',
+        nextRevision,
+        'assets/player.png',
+      ),
+      { bytes: image, contentType: 'image/png' },
+    );
+    for (const path of [
+      '../package.json',
+      'package.json',
+      hostFile,
+      'dist/client.js',
+    ])
+      assert.equal(
+        await reopened.clientResource(id, '2.0.0', nextRevision, path),
+        undefined,
+      );
+
     const [installed] = await json(f.inventory);
     const pkg = join(f.market, installed.directory, 'node_modules', name);
-    const bundle = join(pkg, 'client.js');
-    await writeFile(bundle, Buffer.alloc(MAX_MARKET_CLIENT_BYTES + 1, 32));
-    await assert.rejects(
-      reopened.clientBundle(id, '2.0.0'),
-      /Invalid market client file/,
+    const chunk = join(pkg, 'dist', 'chunks', 'player.js');
+    // A same-size disk edit is refused until a reload publishes the new tree.
+    await writeFile(chunk, firstCode);
+    assert.equal(
+      await reopened.clientResource(
+        id,
+        '2.0.0',
+        nextRevision,
+        'chunks/player.js',
+      ),
+      undefined,
     );
-    await writeFile(bundle, 'export default "v2";');
-    const manifest = join(pkg, 'package.json');
-    const original = await json(manifest);
-    await writeFile(
-      manifest,
-      JSON.stringify({
-        ...original,
-        kem: {
-          ...original.kem,
-          client: { ...client, entry: './../outside.js' },
-        },
-      }),
-    );
-    await assert.rejects(
-      reopened.clientBundle(id, '2.0.0'),
-      /Invalid market client path/,
-    );
-    await writeFile(manifest, JSON.stringify(original));
+    const reloaded = await bootHost(f.file);
+    try {
+      const revision = entry(reloaded).client.revision;
+      assert.equal(revision, firstRevision);
+      assert.equal(
+        await reloaded.clientResource(id, '2.0.0', nextRevision, 'client.js'),
+        undefined,
+      );
+      assert.deepEqual(
+        (
+          await reloaded.clientResource(
+            id,
+            '2.0.0',
+            revision,
+            'chunks/player.js',
+          )
+        ).bytes,
+        Buffer.from(firstCode),
+      );
+    } finally {
+      await reloaded.dispose();
+      await writeFile(chunk, nextCode);
+    }
+
     const gateway = await startGateway('http://localhost:5173', f.file);
     try {
       const { endpoint, token } = gateway.connection;
-      function request(
-        version,
-        authorization,
-        origin = 'http://localhost:5173',
-      ) {
-        return fetch(endpoint + '/api/client-bundle', {
+      function request(overrides = {}, headers = {}) {
+        return fetch(endpoint + '/api/client-entry', {
           method: 'POST',
-          body: JSON.stringify({ id, version }),
-          headers: { origin, ...(authorization && { authorization }) },
+          body: JSON.stringify({
+            id,
+            version: '2.0.0',
+            revision: nextRevision,
+            ...overrides,
+          }),
+          headers: {
+            origin: 'http://localhost:5173',
+            authorization: `Bearer ${token}`,
+            ...headers,
+          },
         });
       }
-      assert.equal((await request('2.0.0')).status, 401);
+      assert.equal((await request({}, { authorization: '' })).status, 401);
+      assert.equal((await request({}, { origin: 'null' })).status, 403);
       assert.equal(
-        (await request('2.0.0', `Bearer ${token}`, 'null')).status,
-        403,
+        (await request({ version: '1.0.0', revision: firstRevision })).status,
+        404,
       );
-      assert.equal((await request('1.0.0', `Bearer ${token}`)).status, 404);
-      assert.deepEqual(
-        await (await request('2.0.0', `Bearer ${token}`)).json(),
-        { code: 'export default "v2";' },
+      assert.equal((await request({ revision: firstRevision })).status, 404);
+      const handoff = await request();
+      assert.equal(handoff.status, 200);
+      const { path } = await handoff.json();
+      assert.match(
+        path,
+        new RegExp(
+          `^/api/client-resource/${id}/2\\.0\\.0/${nextRevision}/[^/]+/client\\.js$`,
+        ),
       );
+      const url = new URL(path, endpoint);
+      const response = await fetch(url); // Native imports cannot send the API bearer.
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type'), /javascript/);
+      assert.equal(await response.text(), entryCode);
+      const nested = new URL('./chunks/player.js', url);
+      const moduleResponse = await fetch(nested);
+      assert.equal(moduleResponse.status, 200);
+      assert.equal(await moduleResponse.text(), nextCode);
+      const asset = await fetch(new URL('./assets/player.png', url));
+      assert.equal(asset.status, 200);
+      assert.equal(asset.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await asset.arrayBuffer()), image);
+      assert.equal((await fetch(new URL('./package.json', url))).status, 404);
+      assert.equal(
+        (
+          await fetch(
+            new URL(
+              path.replace(/[^/]+\/client\.js$/, 'invalid-grant/client.js'),
+              endpoint,
+            ),
+          )
+        ).status,
+        404,
+      );
+      await writeFile(chunk, firstCode);
+      try {
+        assert.equal((await fetch(nested)).status, 404);
+        assert.equal((await fetch(url)).status, 200);
+      } finally {
+        await writeFile(chunk, nextCode);
+      }
     } finally {
       await gateway.close();
     }
     assert.equal(await reopened.uninstallMarket(id, '1.0.0'), undefined);
     await reopened.uninstallMarket(id, '2.0.0');
-    assert.equal(await reopened.clientBundle(id, '2.0.0'), undefined);
+    assert.equal(
+      await reopened.clientResource(id, '2.0.0', nextRevision, 'client.js'),
+      undefined,
+    );
     assert.deepEqual(reopened.marketInstalled(), {});
     assert.deepEqual(await json(f.inventory), []);
   } finally {
@@ -379,9 +516,16 @@ test('the migrated local-player respects both legacy profile intents on first ma
   for (const enabled of [false, true]) {
     await t.test(String(enabled), async (t) => {
       const f = await fixture(t, { pluginId });
+      const code = 'export default function player() {};';
       const target = await f.plugin('1.0.0', {
-        kem: { client: { entry: './client.js', label: 'Local player' } },
-        files: { 'client.js': 'export default "player";' },
+        kem: {
+          client: {
+            root: './dist',
+            entry: './client.js',
+            label: 'Local player',
+          },
+        },
+        files: { 'dist/client.js': code },
       });
       await writeFile(f.file, JSON.stringify({ [pluginId]: enabled }));
       const runtime = await bootHost(f.file);
@@ -400,8 +544,15 @@ test('the migrated local-player respects both legacy profile intents on first ma
       try {
         assert.equal(state(reopened).enabled, enabled);
         assert.equal(
-          await reopened.clientBundle(pluginId, '1.0.0'),
-          enabled ? 'export default "player";' : undefined,
+          (
+            await reopened.clientResource(
+              pluginId,
+              '1.0.0',
+              state(reopened).client.revision,
+              'client.js',
+            )
+          )?.bytes.toString(),
+          enabled ? code : undefined,
         );
         assert.deepEqual(await json(f.file), { [pluginId]: enabled });
         assert.equal(f.requests.length, requests);
@@ -414,7 +565,12 @@ test('the migrated local-player respects both legacy profile intents on first ma
 
 test('rejects conflicting ownership, invalid packages, and HTTPS downgrades while preserving an installed release', async (t) => {
   const f = await fixture(t);
-  const first = await f.plugin('1.0.0');
+  const client = { root: './dist', entry: './client.js', label: 'Player' };
+  const oldCode = 'export default "previous";';
+  const first = await f.plugin('1.0.0', {
+    kem: { client },
+    files: { 'dist/client.js': oldCode },
+  });
   const invalid = await f.plugin('1.1.0', {
     kem: { id: 'other' },
     source: `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(f.lifecycle)}, 'imported');`,
@@ -428,7 +584,14 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
   });
   const plaintext = await f.plugin('1.4.0', { plaintext: true });
   const redirect = await f.plugin('1.5.0', { redirect: true });
-  const goodUpgrade = await f.plugin('1.6.0');
+  const goodUpgrade = await f.plugin('1.6.0', {
+    kem: { client },
+    files: { 'dist/client.js': 'export default "candidate";' },
+  });
+  const unsafeRoot = await f.plugin('1.7.0', {
+    kem: { client, host: './dist/client.js' },
+    files: { 'dist/client.js': 'export default () => {};' },
+  });
   await writeFile(
     f.manual,
     JSON.stringify([
@@ -469,12 +632,14 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
     );
     const inventory = await readFile(f.inventory, 'utf8');
     const installedEntry = entry(runtime).entry;
+    const installedClient = entry(runtime).client;
     for (const [target, error] of [
       [invalid, /Invalid market package manifest/],
       [badPath, /Invalid market package host path/],
       [badActivation, /Plugin activation failed/],
       [plaintext, /HTTPS tarball/],
       [redirect, /Market npm requests require HTTPS/i],
+      [unsafeRoot, /root must be dedicated to client assets/],
     ]) {
       await assert.rejects(runtime.installMarket(target), error);
       assert.deepEqual(runtime.marketInstalled(), { [id]: '1.0.0' });
@@ -507,6 +672,18 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
     assert.equal(entry(runtime).entry, installedEntry);
     assert.equal(entry(runtime).state, 'active');
     assert.equal(await readFile(f.inventory, 'utf8'), inventory);
+    assert.deepEqual(entry(runtime).client, installedClient);
+    assert.equal(
+      (
+        await runtime.clientResource(
+          id,
+          '1.0.0',
+          installedClient.revision,
+          'client.js',
+        )
+      )?.bytes.toString(),
+      oldCode,
+    );
     assert.equal(f.insecureRequests(), 0);
     await assert.rejects(readFile(f.lifecycle), { code: 'ENOENT' });
     assert.equal(

@@ -15,13 +15,13 @@ pnpm start
 
 ## 从本地插件包安装
 
-在侧栏打开「插件」，点击「导入本地插件」，选择用 `pnpm pack` 或 `npm pack` 打好的 KEM `.tgz` 包，再点击「确认安装」。例如，导入 `kem-local-player-1.1.0.tgz` 后，启用状态下可从侧栏打开「本地播放器」。安装会保留到下次启动，启停和卸载都在「插件」页操作。
+在侧栏打开「插件」，点击「导入本地插件」，选择用 `pnpm pack` 或 `npm pack` 打好的 KEM `.tgz` 包，再点击「确认安装」。例如，导入按当前客户端契约打包的本地播放器后，可从侧栏打开它。安装会保留到下次启动，启停和卸载都在「插件」页操作。
 
 本地导入使用离线模式，支持最大 32 MiB 的包。请将运行时依赖打入发布包，且仅安装信任的插件，因为 Host 代码以当前用户身份运行。
 
 ## 添加 Host 插件
 
-在 Electron 的 `userData` 目录（Windows 默认为 `%APPDATA%\kem`）创建 `composition.json` 和 `sample.mjs`，然后重启应用。`composition.json` 是有序的组合 patch；`disabled` 只记录与内置层的差异。Host 以当前用户身份执行这些模块，请使用受信任的插件。
+在 Electron 的 `userData` 目录（Windows 默认为 `%APPDATA%\kem`）创建 `composition.json` 和 `sample.mjs`，然后重启应用。`composition.json` 是有序的组合 patch；`disabled` 只记录与下层默认值的差异。Host 以当前用户身份执行这些模块，请使用受信任的插件。
 
 ```json
 {
@@ -52,14 +52,16 @@ export default {
 };
 ```
 
+需要共享预设时，在 `composition.json` 增加 `"layers": ["presets/music.json"]`；该文件为 patch 行数组，用户启停不会改写它。
+
 旧版的 `plugins.json` 与 `profile.json` 会在没有 `composition.json` 时按旧语义导入；第一次在界面启停插件会生成 `composition.json`，此后旧文件不再参与组合。运行 `pnpm composition:dump`（后面直接跟 profile 路径）或打包后的 `kem --dump-config` 可打印最终 Loader 行、待安装选择和诊断信息。外部修改 `composition.json` 后，在「运行时」页点击「重载 Host」即可让 Host 重新读取；重载会重启全部插件并清空插件内存态。
 
 ## 实现范围
 
-- `src/host` 从 `composition.json`（或旧版 `plugins.json` / `profile.json`）组装插件，提供状态查询、启停、revision/SSE 推送和关闭时回收的 loopback HTTP 网关。
+- `src/host` 从 `composition.json`（或旧版 `plugins.json` / `profile.json`）组装插件，提供状态查询、启停、完整快照/SSE 推送和关闭时回收的 loopback HTTP 网关。
 - `src/main.ts` 管理 Host 与窗口生命周期。preload 仅向应用页面的主 frame 提供连接参数，HTTP 请求使用每次启动生成的 token。
-- `src/client` 提供导航、面板插槽、底栏/侧栏区域和控制台。内置与市场客户端插件共用同一个 Cordis 树和 Svelte 运行时，贡献都绑定到插件 Fiber；每个窗口持有独立 SSE peer，断线后按 revision 全量重同步。
-- 支持本地和市场 Host 插件，以及随应用构建的源码客户端插件和市场客户端 bundle（`kem.client.entry`）。
+- `src/client` 提供导航、面板插槽、底栏/侧栏区域和控制台。内置与市场客户端插件共用同一个 Cordis 树和 Svelte 运行时，贡献都绑定到插件 Fiber；每个窗口按 Host 发布的依赖图挂载，断线重连直接收到完整快照。
+- 支持本地和市场 Host 插件，以及随应用构建的源码客户端插件和市场多文件 ESM 客户端（`kem.client.root` 为专用公开目录，`kem.client.entry` 为相对该目录的入口）。市场代码与资源按整个目录的 SHA-256 修订加载；显式重导本地包可在同一版本替换受影响的模块分支。
 
 ## 插件市场
 
@@ -97,6 +99,6 @@ export default {
 
 ## 本地播放器与插件开发
 
-从配置的市场源安装 `local-player`，或导入其 `.tgz`，启用后打开导航栏的「本地播放器」并选择音乐文件夹。播放器支持托盘控制和同目录、同名 `.lrc` 的桌面歌词，底栏显示当前曲目与歌词。切换导航时底栏保持挂载、播放不中断。停用、升级、卸载或关闭窗口会释放旧页面、音频和桌面资源。
+使用按当前 ESM 目录契约构建的 `local-player`，从配置的市场源安装或导入其 `.tgz`，启用后打开导航栏的「本地播放器」并选择音乐文件夹。播放器支持托盘控制和同目录、同名 `.lrc` 的桌面歌词，底栏显示当前曲目与歌词。切换导航时底栏保持挂载、播放不中断。停用、升级、卸载或关闭窗口会释放旧页面、音频和桌面资源。
 
 市场客户端包的构建契约与验收步骤见 [插件市场](docs/plugin-market.md)。随 fork 构建的 Svelte/Host 插件仍可使用现有 SDK，见 [插件架构与 fork 开发指南](docs/plugin-architecture.md)。

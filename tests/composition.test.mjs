@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import {
+  readComposition,
+  resolveComposition,
+} from '../src/host/composition.ts';
 import { bootHost, dumpComposition } from '../src/host/runtime.ts';
 
 const profile = (directory) => join(directory, 'profile.json');
@@ -72,6 +76,7 @@ test('composition patch overrides builtins and inserts profile rows', async (t) 
   assert.equal(clock.disabled, true);
   assert.equal(clock.patched, true);
   const sample = dump.rows.find(({ id }) => id === 'sample');
+  assert.deepEqual(sample.config, { x: 1 });
   assert.equal(sample.bundle, 'profile');
   assert.equal(sample.disabled, false);
   assert.deepEqual(dump.diagnostics, []);
@@ -180,4 +185,143 @@ test('boot persists a minimal patch and removes redundant overrides', async (t) 
     await readFile(join(dirname(file), 'composition.json'), 'utf8'),
   );
   assert.deepEqual(data.patch, []);
+});
+
+test('ordered layers replace supplied fields and keep unknown overrides pending', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-composition-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(
+    join(directory, 'base.json'),
+    JSON.stringify([
+      { id: 'later', config: { x: 1 }, disabled: true },
+      { id: 'future', config: { x: 1 }, disabled: true },
+    ]),
+  );
+  await writeFile(
+    join(directory, 'desktop.json'),
+    JSON.stringify([
+      { id: 'later', config: { y: 2 } },
+      { id: 'future', config: null },
+    ]),
+  );
+  await writeFile(
+    join(directory, 'composition.json'),
+    JSON.stringify({
+      version: 1,
+      layers: ['base.json', 'desktop.json'],
+      patch: [
+        { id: 'later', name: './plugin.mjs' },
+        { id: 'future', disabled: false },
+      ],
+    }),
+  );
+
+  assert.deepEqual((await dumpComposition(profile(directory))).layers, [
+    'base.json',
+    'desktop.json',
+  ]);
+  const source = await readComposition(profile(directory), []);
+  const resolved = resolveComposition([], [], source);
+  assert.deepEqual(resolved.rows, [
+    {
+      id: 'later',
+      name: './plugin.mjs',
+      config: { y: 2 },
+      disabled: true,
+      bundle: 'profile',
+      origin: 'profile',
+      patched: true,
+    },
+  ]);
+  assert.deepEqual(resolved.pending, [
+    { id: 'future', config: null, disabled: false },
+  ]);
+  assert.deepEqual(resolved.diagnostics, []);
+  assert.deepEqual(
+    (await dumpComposition(profile(directory))).pending,
+    resolved.pending,
+  );
+});
+
+test('toggling overrides and restores layer defaults without writing layer files', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-composition-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'composition.json');
+  const layers = ['layers/base.json', 'composition.json.tmp'];
+  const originalLayers = [
+    '[{"id":"clock","disabled":false},{"id":"sample","disabled":true}]\n',
+    '[{"id":"clock","disabled":true}]\n',
+  ];
+  await mkdir(join(directory, 'layers'));
+  for (const [index, layer] of layers.entries())
+    await writeFile(join(directory, layer), originalLayers[index]);
+  await writeFile(join(directory, 'plugin.mjs'), 'export default () => {};');
+  const initial = {
+    $schema: './composition-schema.json',
+    version: 1,
+    layers,
+    patch: [{ id: 'sample', name: './plugin.mjs', config: { x: 1 } }],
+  };
+  const readUserLayer = async () => JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify(initial));
+
+  const host = await bootHost(profile(directory));
+  try {
+    const state = (id) =>
+      host.snapshot().plugins.find((row) => row.id === id).state;
+    assert.equal(state('clock'), 'disabled');
+    assert.equal(state('sample'), 'disabled');
+    await host.setEnabled('clock', true);
+    await host.setEnabled('sample', true);
+    assert.equal(state('clock'), 'active');
+    assert.equal(state('sample'), 'active');
+    assert.deepEqual(await readUserLayer(), {
+      ...initial,
+      patch: [
+        { ...initial.patch[0], disabled: false },
+        { id: 'clock', disabled: false },
+      ],
+    });
+    await host.setEnabled('clock', false);
+    await host.setEnabled('sample', false);
+    assert.deepEqual(await readUserLayer(), initial);
+  } finally {
+    await host.dispose();
+  }
+  for (const [index, layer] of layers.entries())
+    assert.equal(
+      await readFile(join(directory, layer), 'utf8'),
+      originalLayers[index],
+    );
+  const reopened = await bootHost(profile(directory));
+  t.after(() => reopened.dispose());
+  assert.equal(
+    reopened.snapshot().plugins.find((row) => row.id === 'sample').state,
+    'disabled',
+  );
+});
+
+test('invalid layer paths, missing files, and non-patch files block boot', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-composition-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'objects.json'), '{"patch":[]}');
+  await writeFile(
+    join(directory, 'invalid-row.json'),
+    '[{"id":"clock","disabled":null}]',
+  );
+  for (const [layers, error] of [
+    ['objects.json', /Invalid composition file/],
+    [[null], /non-empty relative paths/],
+    [['../defaults.json'], /stay inside the profile/],
+    [[join(directory, 'objects.json')], /stay inside the profile/],
+    [['missing.json'], /Invalid composition layer \(missing\.json\)/],
+    [['objects.json'], /expected a JSON array/],
+    [['invalid-row.json'], /disabled must be a boolean/],
+  ]) {
+    await writeFile(
+      join(directory, 'composition.json'),
+      JSON.stringify({ version: 1, layers }),
+    );
+    await assert.rejects(bootHost(profile(directory)), error);
+  }
 });

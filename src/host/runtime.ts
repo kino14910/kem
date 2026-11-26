@@ -1,12 +1,14 @@
+import { clientRegistry } from './client-graph.ts';
 import type { BundledPlugin } from '../sdk/manifest.ts';
 import { Context, type Plugin } from '@deepseek-ai/cordis';
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader';
 import { Loader } from '@deepseek-ai/cordis-plugin-loader';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { assertMarketOwnership, loadMarketEntries } from './profile.ts';
 import {
-  isDisabledByPatch,
+  compositionPath,
   readComposition,
   readProfileRows,
   resolveComposition,
@@ -22,17 +24,13 @@ import {
   marketRoot,
   withLocalArchive,
   readMarketInventory,
-  readMarketClient,
+  sameLocalArchive,
   removeMarketPackage,
   validateMarketTarget,
   withMarketLock,
   withStagedMarketPackage,
 } from './market-install.ts';
-import type {
-  RuntimeChange,
-  RuntimeSnapshot,
-  PluginInfo,
-} from '../shared/protocol.ts';
+import type { RuntimeSnapshot, PluginInfo } from '../shared/protocol.ts';
 import {
   isMarketVersion,
   parseReleaseMetadata,
@@ -146,22 +144,23 @@ function assertComposition(
   );
 }
 
-function entryOptions(rows: CompositionRow[]): EntryOptions[] {
-  return rows.map(({ id, name, config, disabled }) => ({
-    id,
-    name,
-    config,
-    disabled,
-  }));
+function entryOptions({
+  id,
+  name,
+  config,
+  disabled,
+}: CompositionRow): EntryOptions {
+  return { id, name, config, disabled };
 }
 
 export async function bootHost(
   profileFile?: string,
   bundled: Record<string, BundledPlugin> = {},
 ) {
+  const clientGraph = clientRegistry(bundled);
   const bootId = randomUUID();
   let revision = 1;
-  const listeners = new Set<(change: RuntimeChange) => void>();
+  const listeners = new Set<(snapshot: RuntimeSnapshot) => void>();
   const { plugins: builtins, rows: builtinRows } = builtinLayers(bundled);
   const builtinIds = builtinRows.map(({ id }) => id);
   const root = profileFile && marketRoot(profileFile);
@@ -170,13 +169,13 @@ export async function bootHost(
     builtinIds,
   );
   let inventory = root ? await readMarketInventory(root) : [];
-  const profileComposition = resolveComposition(builtinRows, [], source.patch);
+  const profileComposition = resolveComposition(builtinRows, [], source);
   assertComposition(profileComposition, source.file);
   const managed = root
     ? await loadMarketEntries(root, profileComposition.rows, inventory)
     : [];
   let marketRows = marketRowsFrom(managed, inventory);
-  let composition = resolveComposition(builtinRows, marketRows, source.patch);
+  let composition = resolveComposition(builtinRows, marketRows, source);
   assertComposition(composition, source.file);
 
   const marketMetadata = new Map(
@@ -195,10 +194,10 @@ export async function bootHost(
     });
     const loader = ctx.loader;
     Object.assign(loader.builtins, builtins);
-    await loader.root.update(entryOptions(composition.rows));
+    await loader.root.update(composition.rows.map(entryOptions));
     await loader.await();
 
-    function snapshot(): RuntimeSnapshot {
+    function capture(): RuntimeSnapshot {
       const rows = new Map(composition.rows.map((row) => [row.id, row]));
       const plugins = [...loader.entries()].map((entry): PluginInfo => {
         const { id } = entry;
@@ -207,7 +206,7 @@ export async function bootHost(
         const metadata = manifest
           ? { author: manifest.author, version: manifest.version }
           : marketMetadata.get(id);
-        const client = clients.get(id);
+        const client = clients.get(id)?.info;
         return {
           id,
           entry: entry.options.name,
@@ -232,22 +231,29 @@ export async function bootHost(
               : 'failed',
         };
       });
-      return { bootId, revision, plugins, report: ctx.get('report') ?? null };
+      return {
+        bootId,
+        revision,
+        plugins,
+        clientGraph: clientGraph(plugins),
+        report: ctx.get('report') ?? null,
+      };
     }
 
-    function notify(ids: string[]) {
-      revision += 1;
-      const change = { revision, ids: [...new Set(ids)] };
+    let committed = capture();
+    const snapshot = () => committed;
+    function publish(next = capture()) {
+      committed = { ...next, revision: ++revision };
       for (const listener of listeners) {
         try {
-          listener(change);
+          listener(committed);
         } catch (error) {
           console.error('Runtime listener failed', error);
         }
       }
     }
 
-    function subscribe(listener: (change: RuntimeChange) => void) {
+    function subscribe(listener: (snapshot: RuntimeSnapshot) => void) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
@@ -269,11 +275,15 @@ export async function bootHost(
       return serialize(async () => {
         const entry = loader.resolve(id);
         const update = updateCompositionPatch(
-          [...builtinRows, ...marketRows],
-          composition.patch,
+          builtinRows,
+          marketRows,
+          source,
           id,
           enabled,
         );
+        const nextSource = { ...source, patch: update.patch };
+        const next = resolveComposition(builtinRows, marketRows, nextSource);
+        assertComposition(next, source.file);
         const changed = Boolean(entry.disabled) !== update.disabled;
         if (changed) {
           await loader.update(id, { disabled: update.disabled });
@@ -286,25 +296,15 @@ export async function bootHost(
             (!active.fiber || states[active.fiber.state] === 'failed')
           )
             throw new Error('Plugin activation failed: ' + id);
-          const next = resolveComposition(
-            builtinRows,
-            marketRows,
-            update.patch,
-          );
-          assertComposition(next, source.file);
           if (profileFile && update.changed) {
-            await writeCompositionFile(profileFile, update.patch);
-            source = {
-              patch: update.patch,
-              source: 'composition',
-              file: source.file,
-              exists: true,
-            };
-          } else {
-            source = { ...source, patch: update.patch };
+            await writeCompositionFile(profileFile, nextSource);
+            nextSource.source = 'composition';
+            nextSource.file = compositionPath(profileFile);
+            nextSource.exists = true;
           }
+          source = nextSource;
           composition = next;
-          if (changed || update.changed) notify([id]);
+          if (changed || update.changed) publish();
         } catch (error) {
           if (changed) {
             await loader.update(id, { disabled: !update.disabled });
@@ -372,7 +372,12 @@ export async function bootHost(
                 `Market plugin ${target.id} changed in another runtime. Restart the host.`,
               );
             }
-            if (installed?.version === target.version) return snapshot();
+            if (
+              installed?.version === target.version &&
+              (!preparedStage ||
+                (await sameLocalArchive(root, installed, preparedStage)))
+            )
+              return snapshot();
 
             await withStagedMarketPackage(
               root,
@@ -386,14 +391,23 @@ export async function bootHost(
                   ...current.filter(({ id }) => id !== target.id),
                   pkg,
                 ];
-                const enabled = !isDisabledByPatch(
-                  composition.patch,
-                  target.id,
+                const nextMarketRows = replaceMarketRow(pkg, entry);
+                const nextComposition = resolveComposition(
+                  builtinRows,
+                  nextMarketRows,
+                  source,
                 );
-                const candidate: EntryOptions = {
-                  ...entry,
-                  disabled: !enabled,
-                };
+                assertComposition(nextComposition, source.file);
+                const profileRows = nextComposition.rows.filter(
+                  ({ origin }) => origin !== 'market',
+                );
+                for (const item of nextInventory)
+                  assertMarketOwnership(item, profileRows, nextInventory);
+                const resolved = nextComposition.rows.find(
+                  ({ id }) => id === pkg.id,
+                );
+                if (!resolved || resolved.origin !== 'market')
+                  throw new Error(`Missing resolved market plugin: ${pkg.id}`);
                 let replacing = false;
                 try {
                   if (previous) {
@@ -401,11 +415,11 @@ export async function bootHost(
                     loader.remove(target.id);
                   }
                   replacing = true;
-                  await loader.create(candidate);
+                  await loader.create(entryOptions(resolved));
                   await loader.await();
                   const active = loader.resolve(target.id);
                   if (
-                    enabled &&
+                    !resolved.disabled &&
                     (active.disabled ||
                       !active.fiber ||
                       !['active', 'pending'].includes(
@@ -414,18 +428,6 @@ export async function bootHost(
                   ) {
                     throw new Error('Plugin activation failed: ' + target.id);
                   }
-                  const nextMarketRows = replaceMarketRow(pkg, entry);
-                  const nextComposition = resolveComposition(
-                    builtinRows,
-                    nextMarketRows,
-                    composition.patch,
-                  );
-                  assertComposition(nextComposition, source.file);
-                  const profileRows = nextComposition.rows.filter(
-                    ({ origin }) => origin !== 'market',
-                  );
-                  for (const item of nextInventory)
-                    assertMarketOwnership(item, profileRows, nextInventory);
                   await checkOwnership();
                   await commitMarketInventory(root, nextInventory);
                   inventory = nextInventory;
@@ -434,7 +436,7 @@ export async function bootHost(
                   marketMetadata.set(pkg.id, metadata);
                   clients.set(pkg.id, client);
                   liveDirectories.set(pkg.id, pkg.directory);
-                  notify([target.id]);
+                  publish();
                 } catch (error) {
                   try {
                     if (replacing) {
@@ -467,12 +469,18 @@ export async function bootHost(
       );
     }
 
-    function clientBundle(id: string, version: string) {
+    function clientResource(
+      id: string,
+      version: string,
+      revision: string,
+      assetPath: string,
+    ) {
       return serialize(async () => {
         const pkg = inventory.find(
           (item) => item.id === id && item.version === version,
         );
-        if (!root || !pkg || clients.get(id)?.version !== version) return;
+        const client = clients.get(id);
+        if (!root || !pkg || client?.artifact.revision !== revision) return;
         const entry = loader.resolve(id);
         if (
           entry.disabled ||
@@ -490,7 +498,7 @@ export async function bootHost(
           committed.registry !== pkg.registry
         )
           return;
-        return readMarketClient(root, pkg);
+        return client.artifact.read(assetPath);
       });
     }
 
@@ -510,7 +518,7 @@ export async function bootHost(
           const nextComposition = resolveComposition(
             builtinRows,
             nextMarketRows,
-            composition.patch,
+            source,
           );
           assertComposition(nextComposition, source.file);
           try {
@@ -529,7 +537,7 @@ export async function bootHost(
           marketMetadata.delete(id);
           clients.delete(id);
           liveDirectories.delete(id);
-          notify([id]);
+          publish();
           // The inventory commit is the uninstall even if the OS still holds a file open.
           await removeMarketPackage(root, pkg).catch((error) =>
             console.warn('Could not remove market package files', error),
@@ -539,19 +547,44 @@ export async function bootHost(
       );
     }
 
+    // Cordis can suspend/activate a dependent outside a gateway mutation.
+    // Queue that invalidation *behind* the current install/toggle transaction:
+    // a temporary unload and a rolled-back candidate must not leak to windows.
+    let closing = false;
+    let dirty = false;
+    ctx.on(
+      'internal/status',
+      () => {
+        if (dirty || closing) return;
+        dirty = true;
+        void serialize(async () => {
+          try {
+            if (closing) return;
+            await loader.await();
+            const next = capture();
+            if (!isDeepStrictEqual(committed, next)) publish(next);
+          } finally {
+            dirty = false;
+          }
+        }).catch((error) =>
+          console.warn('Could not reconcile Host status', error),
+        );
+      },
+      { global: true },
+    );
+
     return {
       snapshot,
       stableSnapshot: () => serialize(async () => snapshot()),
       subscribe,
-      revision: () => revision,
-      bootId: () => bootId,
       setEnabled,
-      clientBundle,
+      clientResource,
       uninstallMarket,
       marketInstalled,
       installMarket,
       installLocal: (archive: Buffer) => installPackage(archive),
       async dispose() {
+        closing = true;
         await pending;
         listeners.clear();
         await ctx.fiber.dispose();
@@ -574,7 +607,7 @@ export async function dumpComposition(
   );
   const root = profileFile && marketRoot(profileFile);
   const inventory = root ? await readMarketInventory(root) : [];
-  const profileComposition = resolveComposition(builtinRows, [], source.patch);
+  const profileComposition = resolveComposition(builtinRows, [], source);
   const marketDiagnostics: typeof profileComposition.diagnostics = [];
   let managed: Awaited<ReturnType<typeof loadMarketEntries>> = [];
   if (root) {
@@ -592,16 +625,18 @@ export async function dumpComposition(
     }
   }
   const marketRows = marketRowsFrom(managed, inventory);
-  const composition = resolveComposition(builtinRows, marketRows, source.patch);
+  const composition = resolveComposition(builtinRows, marketRows, source);
   composition.diagnostics.push(...marketDiagnostics);
   return {
     profile: profileFile ?? null,
     composition: source.file ?? null,
     source: source.source,
+    layers: source.layers?.map(({ path }) => path) ?? [],
     rows: composition.rows.map(
-      ({ id, name, bundle, origin, disabled, patched, version }) => ({
+      ({ id, name, bundle, origin, disabled, patched, version, config }) => ({
         id,
         name,
+        ...(config !== undefined && { config }),
         bundle,
         origin,
         disabled: Boolean(disabled),

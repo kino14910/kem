@@ -19,6 +19,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { loadClientArtifact, parseClientArtifact } from './client-artifact.ts';
 import {
   DEFAULT_MARKET_REGISTRY,
   isMarketId,
@@ -251,80 +252,27 @@ async function verifyLockfile(
       );
     }
   }
+  return locked.integrity;
 }
 
-interface ClientManifest {
-  parts: string[];
-  label: string;
-}
-
-export const MAX_MARKET_CLIENT_BYTES = 4 * 1024 * 1024;
-
-function parseClient(value: unknown): ClientManifest | undefined {
-  if (value === undefined) return;
-  const { entry, label } = record(value) ?? {};
-  if (
-    typeof entry !== 'string' ||
-    entry.length > 240 ||
-    !entry.startsWith('./') ||
-    !/\.m?js$/i.test(entry) ||
-    typeof label !== 'string' ||
-    !label.trim() ||
-    label.length > 80 ||
-    /[\p{Cc}\p{Cf}]/u.test(label)
-  )
-    throw new Error('Invalid market client manifest');
-  const parts = entry.slice(2).split('/');
-  if (
-    parts.some(
-      (part) =>
-        !part ||
-        part === '.' ||
-        part === '..' ||
-        unsafeComponent.test(part) ||
-        /[\\:<>"|?*%#\p{Cc}]/u.test(part),
-    )
-  )
-    throw new Error('Invalid market client path');
-  return { parts, label: label.trim() };
-}
-
-async function readClientBundle(packageDir: string, { parts }: ClientManifest) {
-  const path = join(packageDir, ...parts);
-  const info = await lstat(path);
-  if (!info.isFile() || info.size > MAX_MARKET_CLIENT_BYTES)
-    throw new Error('Invalid market client file');
-  const canonical = await checkedFile(packageDir, path);
-  if (relative(path, canonical) !== '')
-    throw new Error('Linked market client file');
-  const file = await open(canonical, 'r');
-  try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > MAX_MARKET_CLIENT_BYTES)
-      throw new Error('Invalid market client file');
-    const buffer = Buffer.alloc(stat.size + 1);
-    let size = 0;
-    while (size < buffer.length) {
-      const { bytesRead } = await file.read(
-        buffer,
-        size,
-        buffer.length - size,
-        size,
-      );
-      if (!bytesRead) break;
-      size += bytesRead;
-    }
-    if (size !== stat.size || !size)
-      throw new Error('Invalid market client size');
-    const code = new TextDecoder('utf-8', { fatal: true }).decode(
-      buffer.subarray(0, size),
-    );
-    if (!code.trim() || code.includes('\0'))
-      throw new Error('Invalid market client bundle');
-    return code;
-  } finally {
-    await file.close();
-  }
+/** The local tarball is an explicit publish action, not an immutable registry
+ * release. Compare the verified package integrity, not just its semver. */
+export async function sameLocalArchive(
+  root: string,
+  installed: MarketPackage,
+  stage: string,
+) {
+  if (installed.registry !== LOCAL_OWNER)
+    throw new Error('Expected a local installation');
+  const directory = await checkedDirectory(
+    root,
+    join(root, installed.directory),
+  );
+  const [left, right] = await Promise.all([
+    verifyLockfile(directory, installed),
+    verifyLockfile(stage, installed),
+  ]);
+  return typeof left === 'string' && left === right;
 }
 
 async function verifyPackage(directory: string, target: MarketTarget) {
@@ -333,11 +281,11 @@ async function verifyPackage(directory: string, target: MarketTarget) {
     directory,
     join(directory, packageKey),
   );
-  const manifest = record(
-    await readJson(
-      await checkedFile(packageDir, join(packageDir, 'package.json')),
-    ),
+  const manifestPath = await checkedFile(
+    packageDir,
+    join(packageDir, 'package.json'),
   );
+  const manifest = record(await readJson(manifestPath));
   const kem = record(manifest?.kem);
   if (
     manifest?.name !== target.name ||
@@ -363,7 +311,8 @@ async function verifyPackage(directory: string, target: MarketTarget) {
     name: pathToFileURL(host).href,
     author: readNpmAuthor(manifest.author),
     packageDir,
-    client: parseClient(kem.client),
+    privateFiles: [manifestPath, host],
+    client: parseClientArtifact(kem.client),
   };
 }
 
@@ -387,28 +336,33 @@ async function installedSize(directory: string) {
   return total;
 }
 
-export async function marketEntry(
-  root: string,
-  pkg: MarketPackage,
-  validateClient = false,
-) {
+export async function marketEntry(root: string, pkg: MarketPackage) {
   const canonical = await realpath(root);
   const directory = await checkedDirectory(
     canonical,
     join(canonical, pkg.directory),
   );
   await verifyLockfile(directory, pkg);
-  const { name, author, packageDir, client } = await verifyPackage(
-    directory,
-    pkg,
-  );
-  if (client && validateClient) await readClientBundle(packageDir, client);
+  const { name, author, packageDir, privateFiles, client } =
+    await verifyPackage(directory, pkg);
+  const artifact =
+    client && (await loadClientArtifact(packageDir, client, privateFiles));
   const entry: EntryOptions = { id: pkg.id, name };
   return {
     entry,
-    ...(client && {
-      client: { label: client.label, version: pkg.version },
-    }),
+    ...(client &&
+      artifact && {
+        client: {
+          artifact,
+          info: {
+            entry: client.entry,
+            label: client.label,
+            version: pkg.version,
+            revision: artifact.revision,
+            ...(client.requires !== undefined && { requires: client.requires }),
+          },
+        },
+      }),
     metadata: {
       ...pkg.metadata,
       version: pkg.version,
@@ -416,16 +370,6 @@ export async function marketEntry(
       ...(author && { author }),
     },
   };
-}
-
-export async function readMarketClient(root: string, pkg: MarketPackage) {
-  const canonical = await realpath(root);
-  const directory = await checkedDirectory(
-    canonical,
-    join(canonical, pkg.directory),
-  );
-  const { packageDir, client } = await verifyPackage(directory, pkg);
-  if (client) return readClientBundle(packageDir, client);
 }
 
 export async function removeMarketPackage(root: string, pkg: MarketPackage) {
@@ -610,7 +554,7 @@ export async function withStagedMarketPackage<T>(
     await rename(stage, destination);
     cleanup = destination;
     const pkg = { ...target, directory };
-    return await commit(pkg, await marketEntry(root, pkg, true));
+    return await commit(pkg, await marketEntry(root, pkg));
   } catch (error) {
     if (contained(root, cleanup))
       await rm(cleanup, { recursive: true, force: true }).catch(() => {});

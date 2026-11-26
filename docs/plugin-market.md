@@ -32,25 +32,39 @@ Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node
 
 ## 客户端插件包
 
-在 npm 包的 `package.json` 中提供 `kem.client` 即可声明界面，例如 `"client": { "entry": "./dist/client.js", "label": "本地播放器" }`。`kem.host` 仍然必填，纯界面插件可导出空函数。Host 从已提交的安装清单核对精确版本及启用状态，再在包内读取最多 4 MiB 的 UTF-8 JavaScript。
+市场客户端发布 **一个原生 ESM 入口和一个专用的资源目录**。`root` 相对 npm 包根目录，`entry` 相对 `root`，两者都以 `./` 开头。`kem.host` 仍必填，但不能放在公开的客户端目录内。
 
 ```json
 {
+  "type": "module",
+  "files": ["host.mjs", "dist"],
   "kem": {
     "id": "local-player",
     "apiVersion": 1,
     "host": "./host.mjs",
-    "client": { "entry": "./dist/client.js", "label": "本地播放器" }
+    "client": {
+      "root": "./dist",
+      "entry": "./client.js",
+      "label": "本地播放器"
+    }
   }
 }
 ```
 
-`entry` 必须是包内以 `./` 开头、以 `.js` 或 `.mjs` 结尾的文件。包被求值成单个自执行函数，导出 Cordis 插件：
+入口为 `.js` 或 `.mjs`，默认导出 Cordis 插件。入口之外可以放相对静态导入、动态导入和资源。所有相对 URL 都在同一个带修订的目录下解析。例如：
 
 ```js
-// 构建产物形态：一个 IIFE，挂到 __KEM_CLIENT_PLUGIN__
-var __KEM_CLIENT_PLUGIN__ = (function (KEM_PLATFORM) { /* ... */ })(...);
+import { writable } from 'svelte/store'; // 宿主提供
+import { registerPlayer } from './chunks/player.js'; // 同目录产物
+export default {
+  apply(ctx) {
+    registerPlayer(ctx, writable(null));
+  },
+};
+// 图片或字体可使用 new URL('./assets/cover.png', import.meta.url)
 ```
+
+`kem.client.requires` 可声明前置窗口模块，例如 `["media-library"]`；不存在或不能挂载时，Host 或窗口诊断会指出阻塞的 ID，不会影响无关插件。
 
 插件在 Renderer 里与内置客户端插件共用同一个 Cordis 树、同一个 Svelte 运行时和同一个 document。因此导航页、底栏和桌面贡献共享模块状态，不需要跨帧消息。可贡献的能力如下。
 
@@ -63,17 +77,28 @@ var __KEM_CLIENT_PLUGIN__ = (function (KEM_PLATFORM) { /* ... */ })(...);
 
 `inject` 必须声明用到的服务，例如 `inject: ['navRail', 'surfaces']`。Cordis 在插件停用、升级、卸载时回收 Fiber，导航项、底栏、托盘、浮窗和组件订阅一并释放；升级后的新版本重新挂载，状态回到初始值。停用期间 Host 拒绝下发客户端包，刷新快照即可看到界面消失。
 
-构建约束：bundle 必须是单文件，`svelte`、`svelte/internal/client`、`svelte/store`、`svelte/reactivity`、`svelte/internal/disclose-version` 保持 external，由宿主通过 `KEM_PLATFORM` 注入唯一副本。组件样式需内联到 bundle（`css: 'injected'`），不要产出旁路 `.css` 文件。`kem-local-player` 仓库的 `vite.config.ts` 是可直接复制的参考配置。
+**构建约束：**输出格式为 `es`，相对导入必须带实际扩展名，不要留下仅由打包器识别的路径别名。`svelte`、`svelte/internal/client`、`svelte/store`、`svelte/reactivity`、`svelte/internal/disclose-version` 保持 external，通过宿主页面的 import map 共用同一份运行时；其他依赖编入发布目录。可以注入组件样式，也可以用模块相对 URL 引用 CSS/图片。单文件最多 4 MiB，整个目录最多 32 MiB、1024 个文件与目录项。不要发布私密配置或无关文件；此目录内容面向窗口，而不是文件系统沙箱。
 
 ## 客户端包验收
 
-在 `kem-local-player` 运行 `pnpm test`，构建产物为 `dist/client.js`，测试会校验它没有残留 ESM 语法并导出 `{ inject: ['navRail', 'surfaces'], apply }`。随后 `pnpm pack` 得到 `.tgz`，在 KEM 的「插件 → 导入本地插件」导入并启用。
+在播放器项目验证 `dist/client.js` 是可加载的原生 ESM，压缩包包含整个 `dist`，且导出 `{ inject: ['navRail', 'surfaces'], apply }`。随后 `pnpm pack` 得到 `.tgz`，在 KEM 的「插件 → 导入本地插件」导入并启用。
 
 1. 打开导航「本地播放器」，选择音频文件夹，确认底栏出现同一首曲目的控制条，播放进度同步。
 2. 切换导航到「运行时」再切回，底栏保持挂载，播放不中断。
 3. 右键托盘图标选择「播放 / 暂停」，浮窗显示当前曲目与歌词。
 4. 在「运行时」停用插件，导航项、底栏和托盘项同时消失；重新启用后全部恢复且曲库清空。
 5. 在「插件 → INSTALLED」卸载，确认上述贡献全部消失。市场下载、升级与回滚由 `pnpm test` 的本地 HTTPS registry 测试覆盖。
+
+### 跨仓库 ESM 冒烟
+
+分别在播放器与模板仓库打出 `.tgz` 后，在 KEM 仓库运行：
+
+```powershell
+pnpm build
+node scripts/smoke-esm-plugins.mjs <播放器.tgz> <模板.tgz>
+```
+
+该检查在临时 profile 中启动真实 Electron Renderer 和 Host，安装两个本地归档并验证模块加载与 UI 生命周期；桌面权限桥使用测试实现，不影响用户的设置或托盘。
 
 ## 生成和部署索引
 
@@ -102,11 +127,13 @@ pnpm market:generate --registry https://npm.example.org/ --title "团队插件" 
 | `POST /api/market/sources/add`    | `{ source }`                                          | `{ sources }`                 |
 | `POST /api/market/sources/remove` | `{ source }`                                          | `{ sources }`                 |
 | `POST /api/market/search`         | `{ source, query, page, refresh }`                    | `{ items, total, installed }` |
-| `POST /api/client-bundle`         | `{ id, version }`                                     | `{ code }`                    |
+| `POST /api/client-entry`          | `{ id, version, revision }`                           | `{ path }`                    |
 | `POST /api/market/uninstall`      | `{ id, version }`                                     | RuntimeSnapshot               |
 | `POST /api/market/install`        | `{ source, id, name, version, registry, apiVersion }` | `{ installed }`               |
 
-`/api/client-bundle` 返回已安装版本的客户端 bundle 源码，其他市场路由都在 `/api/market/` 下。运行时快照的 `revision`、`since` 和 SSE 事件流见[插件架构](plugin-architecture.md#状态同步)。
+`/api/client-entry` 需要 Bearer 认证，仅为活动插件的 `{ id, version, revision }` 签发入口路径。Chromium 原生 `import()` 该 URL；同目录的模块和资源使用相对 URL 及只读目录授权，不在 URL 中携带网关 Bearer。签发的路径不能用来查询其他修订、其他插件或调用管理 API。每次资源读取都核对运行状态和已发布资源，不会用其他字节替代旧修订。已加载的模块记录可能被 Chromium 缓存；Fiber 的 `apply`/清理（不是模块顶层）负责每次启停的资源生命周期。
+
+`revision` 是入口选择及整个发布目录（路径、文件内容）的 SHA-256 身份，不是签名。即使入口文件没变，修改相对 chunk 或图片并重新导入本地 `.tgz` 也会发布新修订；同一个归档重复导入不发布。registry 里的精确版本仍视为不可变。
 
 `source` 是索引的 URL。搜索从第 1 页起，每页 20 项，`query: ""` 匹配全部。`installed` 是插件 ID 到已安装版本的映射。安装前 Host 从已配置的索引重新解析目标，确认字段必须匹配。npm 将包装入临时目录，Host 验证锁文件和 `kem` 声明，通过后才提交安装清单。索引源位于 `profile.json.market-sources.json`，启停选择位于 `composition.json`（旧 `profile.json` 在没有组合文件时仍会导入），已安装包和 `inventory.json` 位于同级的 `market-packages/` 下。
 

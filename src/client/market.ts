@@ -1,4 +1,4 @@
-import { clientBundlePath, type RuntimeSnapshot } from '../shared/protocol.ts';
+import type { RuntimeSnapshot } from '../shared/protocol.ts';
 import {
   normalizeMarketSource,
   type MarketItem,
@@ -40,8 +40,6 @@ type GatewayRequest = <T>(
 
 export function createMarketClient(request: GatewayRequest) {
   return {
-    client: (id: string, version: string) =>
-      request<{ code: string }>(clientBundlePath, 'POST', { id, version }),
     sources: () => request<Sources>('/api/market/sources'),
     add: (source: string) =>
       request<Sources>('/api/market/sources/add', 'POST', { source }),

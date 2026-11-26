@@ -4,88 +4,124 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
-import { encodeGatewayBody } from '../src/client/gateway-body.ts';
-import { createMarketClient } from '../src/client/market.ts';
 import { startGateway } from '../src/host/gateway.ts';
-
+import { clientEntryPath, entryPath } from '../src/shared/protocol.ts';
 const require = createRequire(import.meta.url);
 const tar = createRequire(require.resolve('npm/package.json'))('tar');
 
-test('imports a local archive offline, restores its client bundle and rejects invalid replacements', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'kem-local-import-'));
+test('local tarball publishes an authenticated entry and a scoped module directory, not package or API access', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kem-local-modules-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const folder = join(root, 'package');
-  await mkdir(folder);
+  const dist = join(folder, 'dist');
+  await mkdir(join(dist, 'sub'), { recursive: true });
+  const id = 'sample';
+  const version = '1.0.0';
   const manifest = {
-    name: 'kem-local-sample',
-    version: '1.0.0',
+    name: 'kem-test-sample',
+    version,
     kem: {
-      id: 'local-sample',
+      id,
       apiVersion: 1,
       host: './host.mjs',
-      client: { entry: './client.js', label: 'Local sample' },
+      client: { root: './dist', entry: './sub/main.js', label: 'Sample' },
     },
   };
-  await writeFile(join(folder, 'host.mjs'), 'export default function() {}');
-  await writeFile(join(folder, 'client.js'), 'export default "sample";');
-  async function archive() {
+  await writeFile(join(folder, 'host.mjs'), 'export default () => {};');
+  const source = "export { default } from '../feature.mjs';";
+  const binary = Buffer.from([0, 0x80, 0xff, 10, 13]);
+  await writeFile(join(dist, 'sub', 'main.js'), source);
+  await writeFile(join(dist, 'feature.mjs'), 'export default () => {};');
+  await writeFile(join(dist, 'cover.png'), binary);
+  async function pack() {
     await writeFile(join(folder, 'package.json'), JSON.stringify(manifest));
-    const file = join(root, 'plugin.tgz');
+    const file = join(root, 'p.tgz');
     await tar.c({ cwd: root, gzip: true, file }, ['package']);
     return readFile(file);
   }
-  const start = () => startGateway('null', join(root, 'profile.json'));
-  let gateway = await start();
-  try {
-    const request = (path, method, body) => {
-      const { endpoint, token } = gateway.connection;
-      const encoded = encodeGatewayBody(body);
-      const headers = new Headers(encoded.headers);
-      headers.set('Authorization', `Bearer ${token}`);
-      return fetch(endpoint + path, { method, headers, body: encoded.body });
-    };
-    const post = (action, body) =>
-      request(`/api/market/${action}`, 'POST', body);
-    const market = createMarketClient(async (path, method = 'GET', body) => {
-      const response = await request(path, method, body);
-      assert.equal(
-        response.status,
-        200,
-        'Expected the local upload to succeed',
-      );
-      return response.json();
+  const profile = join(root, 'profile.json');
+  let gateway = await startGateway('null', profile);
+  t.after(() => gateway.close());
+  const post = (path, body) =>
+    fetch(gateway.connection.endpoint + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + gateway.connection.token },
+      body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
     });
-    const installed = await market.installLocal(
-      new File([await archive()], 'plugin.tgz'),
-    );
-    const plugin = installed.plugins.find((p) => p.id === manifest.kem.id);
-    assert.ok(plugin, 'Expected the uploaded plugin in the runtime snapshot');
-    assert.equal(plugin.state, 'active');
-    assert.equal(plugin.source, 'local');
-    assert.deepEqual(plugin.client, {
-      label: 'Local sample',
-      version: manifest.version,
-    });
-    const selected = { id: plugin.id, version: manifest.version };
-    manifest.version = '2.0.0';
-    manifest.kem.client.entry = './missing.js';
-    assert.equal(
-      (await post('local', new Blob([await archive()]))).status,
-      400,
-    );
-    assert.equal((await post('local', new Blob(['invalid']))).status, 400);
-    await gateway.close();
-    gateway = await start();
-    assert.deepEqual(
-      await (await request('/api/client-bundle', 'POST', selected)).json(),
-      { code: 'export default "sample";' },
-    );
-    const removed = await post('uninstall', selected);
-    assert.equal(
-      (await removed.json()).plugins.some((p) => p.id === plugin.id),
-      false,
-    );
-  } finally {
-    await gateway.close();
-  }
+  const installed = await post('/api/market/local', await pack());
+  assert.equal(installed.status, 200);
+  const snapshot = await installed.json();
+  const { client } = snapshot.plugins.find((p) => p.id === id);
+  assert.equal(client.entry, 'sub/main.js');
+  assert.match(client.revision, /^[0-9a-f]{64}$/);
+  const target = { id, version, revision: client.revision };
+  const getEntry = async () => {
+    const r = await post(clientEntryPath, target);
+    assert.equal(r.status, 200);
+    return gateway.connection.endpoint + (await r.json()).path;
+  };
+  const entry = await getEntry();
+  assert.ok(!entry.includes(gateway.connection.token));
+  const module = await fetch(entry, { headers: { origin: 'null' } });
+  assert.equal(module.status, 200);
+  assert.match(module.headers.get('Content-Type'), /javascript/);
+  assert.equal(module.headers.get('Access-Control-Allow-Origin'), 'null');
+  assert.equal(await module.text(), source);
+  const fileModule = await fetch(entry, { headers: { origin: 'file://' } });
+  assert.equal(fileModule.status, 200);
+  assert.equal(
+    fileModule.headers.get('Access-Control-Allow-Origin'),
+    'file://',
+  );
+  assert.equal(
+    (
+      await fetch(gateway.connection.endpoint + '/api/runtime', {
+        headers: {
+          origin: 'file://',
+          Authorization: 'Bearer ' + gateway.connection.token,
+        },
+      })
+    ).status,
+    403,
+  );
+  const asset = new URL('../cover.png', entry);
+  const image = await fetch(asset);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), binary);
+  assert.equal((await fetch(new URL('../host.mjs', entry))).status, 404);
+  assert.equal(
+    (await fetch(entry, { headers: { origin: 'https://other.test' } })).status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(gateway.connection.endpoint + clientEntryPath, {
+        method: 'POST',
+        body: JSON.stringify(target),
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await post(clientEntryPath, { ...target, revision: 'a'.repeat(64) }))
+      .status,
+    404,
+  );
+  assert.equal((await post(entryPath(id, false))).status, 200);
+  assert.equal((await fetch(asset)).status, 404);
+  assert.equal((await post(clientEntryPath, target)).status, 404);
+  assert.equal((await post(entryPath(id, true))).status, 200);
+  manifest.version = '2.0.0';
+  manifest.kem.client.entry = './missing.mjs';
+  assert.equal((await post('/api/market/local', await pack())).status, 400);
+  assert.equal((await fetch(asset)).status, 200);
+  await gateway.close();
+  gateway = await startGateway('null', profile);
+  const next = await getEntry();
+  assert.notEqual(new URL(next).pathname, new URL(entry).pathname);
+  assert.equal(
+    (await post('/api/market/uninstall', { id, version })).status,
+    200,
+  );
+  assert.equal((await fetch(next)).status, 404);
 });

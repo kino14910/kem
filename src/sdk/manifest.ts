@@ -9,5 +9,7 @@ export interface BundledPlugin {
   /** Built-in composition bundle; defaults to `kem`. */
   bundle?: string;
   defaultEnabled?: boolean;
+  /** Declares the bundled client.ts and any prerequisite client entry IDs. */
+  client?: { requires?: string[] };
   host?: Plugin;
 }

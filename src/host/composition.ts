@@ -1,5 +1,13 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, sep, win32 } from 'node:path';
 import { isRecord } from '../shared/market-index.ts';
 import { readLegacyEntries, readLegacyProfile } from './profile.ts';
 
@@ -29,8 +37,22 @@ export interface CompositionDiagnostic {
   message: string;
 }
 
-export interface CompositionSource {
+interface CompositionLayer {
+  path: string;
   patch: CompositionPatch[];
+}
+
+interface CompositionOverrides {
+  // Each path in composition.json's optional layers list is relative to the
+  // profile directory and points to a read-only JSON array of patch rows.
+  // Apply layers in order, then the user patch. Only supplied fields override;
+  // config is replaced as a whole. Module paths stay relative to the profile.
+  layers?: CompositionLayer[];
+  patch: CompositionPatch[];
+}
+
+export interface CompositionSource extends CompositionOverrides {
+  schema?: unknown;
   source: 'composition' | 'legacy';
   file?: string;
   exists: boolean;
@@ -38,7 +60,6 @@ export interface CompositionSource {
 
 export interface ResolvedComposition {
   rows: CompositionRow[];
-  patch: CompositionPatch[];
   pending: CompositionPatch[];
   diagnostics: CompositionDiagnostic[];
 }
@@ -52,18 +73,20 @@ export function compositionPath(profileFile: string) {
 export function resolveComposition(
   builtinRows: CompositionRow[],
   marketRows: CompositionRow[],
-  patch: CompositionPatch[],
+  overrides: CompositionOverrides,
 ): ResolvedComposition {
   const rows = [...builtinRows, ...marketRows].map((row) => ({ ...row }));
   const diagnostics: CompositionDiagnostic[] = [];
-  const accepted: CompositionPatch[] = [];
   const pending = new Map<string, CompositionPatch>();
   let insertAt = builtinRows.length;
 
-  for (const raw of patch) {
+  const patches = [
+    ...(overrides.layers?.map(({ patch }) => patch) ?? []),
+    overrides.patch,
+  ];
+  for (const raw of patches.flat()) {
     const row = normalizePatchRow(raw, diagnostics);
     if (!row) continue;
-    accepted.push(row);
     const index = rows.findIndex((item) => item.id === row.id);
     if (index >= 0) {
       const target = rows[index];
@@ -84,11 +107,13 @@ export function resolveComposition(
       continue;
     }
     if (row.name !== undefined) {
+      const { config, disabled } = { ...pending.get(row.id), ...row };
+      pending.delete(row.id);
       rows.splice(insertAt++, 0, {
         id: row.id,
         name: row.name,
-        ...(row.config !== undefined && { config: row.config }),
-        ...(row.disabled !== undefined && { disabled: row.disabled }),
+        ...(config !== undefined && { config }),
+        ...(disabled !== undefined && { disabled }),
         bundle: 'profile',
         origin: 'profile',
         patched: true,
@@ -102,49 +127,44 @@ export function resolveComposition(
 
   return {
     rows,
-    patch: accepted,
     pending: [...pending.values()],
     diagnostics,
   };
 }
 
-export function isDisabledByPatch(patch: CompositionPatch[], id: string) {
-  return patch.findLast((row) => row.id === id)?.disabled === true;
-}
-
 export function updateCompositionPatch(
-  baseRows: CompositionRow[],
-  patch: CompositionPatch[],
+  builtinRows: CompositionRow[],
+  marketRows: CompositionRow[],
+  overrides: CompositionOverrides,
   id: string,
   enabled: boolean,
 ) {
-  const resolved = resolveComposition(baseRows, [], patch);
-  const current = resolved.rows.find((row) => row.id === id);
-  if (!current) throw new Error('Unknown plugin: ' + id);
-  const rows = resolved.patch.map((row) => ({ ...row }));
-  const disabled = !enabled;
-  const base = baseRows.find((row) => row.id === id);
-  const baseDisabled = Boolean(base?.disabled);
+  // Resolve with just this user's selection removed. The lower default can
+  // include pending overrides that only take effect once the user adds a name.
+  const inherited = overrides.patch.flatMap<CompositionPatch>((row) => {
+    if (row.id !== id || row.disabled === undefined) return [row];
+    const { disabled: _disabled, ...rest } = row;
+    return rest.name === undefined && rest.config === undefined ? [] : [rest];
+  });
+  const base = resolveComposition(builtinRows, marketRows, {
+    ...overrides,
+    patch: inherited,
+  }).rows.find((row) => row.id === id);
+  if (!base) throw new Error('Unknown plugin: ' + id);
 
-  if (disabled === baseDisabled) {
-    for (let index = rows.length - 1; index >= 0; index--) {
-      const row = rows[index];
-      if (row.id !== id) continue;
-      const { disabled: _disabled, ...rest } = row;
-      if (rest.name === undefined && rest.config === undefined)
-        rows.splice(index, 1);
-      else rows[index] = rest;
-    }
-  } else {
-    const index = rows.findLastIndex((row) => row.id === id);
-    if (index >= 0) rows[index] = { ...rows[index], disabled };
-    else rows.push({ id, disabled });
+  const disabled = !enabled;
+  let patch = inherited;
+  if (disabled !== Boolean(base.disabled)) {
+    patch = [...overrides.patch];
+    const index = patch.findLastIndex((row) => row.id === id);
+    if (index >= 0) patch[index] = { ...patch[index], disabled };
+    else patch.push({ id, disabled });
   }
 
   return {
-    patch: rows,
+    patch,
     disabled,
-    changed: JSON.stringify(rows) !== JSON.stringify(resolved.patch),
+    changed: JSON.stringify(patch) !== JSON.stringify(overrides.patch),
   };
 }
 
@@ -178,15 +198,25 @@ export async function readComposition(
   if (
     !isRecord(data) ||
     data.version !== 1 ||
-    (data.patch !== undefined && !Array.isArray(data.patch))
+    (data.patch !== undefined && !Array.isArray(data.patch)) ||
+    (data.layers !== undefined && !Array.isArray(data.layers))
   )
     throw new Error(`Invalid composition file: ${file}`);
   const unknown = Object.keys(data).filter(
-    (key) => key !== 'version' && key !== 'patch' && key !== '$schema',
+    (key) => !['version', 'patch', 'layers', '$schema'].includes(key),
   );
   if (unknown.length)
     throw new Error(`Unknown composition fields: ${unknown.join(', ')}`);
+  let layers: CompositionLayer[] | undefined;
+  if (Array.isArray(data.layers)) {
+    const directory = data.layers.length ? await realpath(dirname(file)) : '';
+    layers = await Promise.all(
+      data.layers.map((path) => readCompositionLayer(directory, path)),
+    );
+  }
   return {
+    layers,
+    schema: data.$schema,
     patch: (data.patch as CompositionPatch[] | undefined) ?? [],
     source: 'composition',
     file,
@@ -194,17 +224,64 @@ export async function readComposition(
   };
 }
 
+async function readCompositionLayer(
+  directory: string,
+  path: unknown,
+): Promise<CompositionLayer> {
+  if (typeof path !== 'string' || !path.trim() || path.includes('\0'))
+    throw new Error('Composition layers must be non-empty relative paths');
+  const parts = path.split(/[\\/]/);
+  if (win32.parse(path).root || parts.includes('..'))
+    throw new Error(`Composition layer must stay inside the profile: ${path}`);
+
+  try {
+    const file = await realpath(join(directory, ...parts));
+    const within = relative(directory, file);
+    if (
+      !within ||
+      within === '..' ||
+      within.startsWith('..' + sep) ||
+      isAbsolute(within)
+    )
+      throw new Error('layer must stay inside the profile directory');
+    const patch: unknown = JSON.parse(
+      (await readFile(file, 'utf8')).replace(/^\uFEFF/, ''),
+    );
+    if (!Array.isArray(patch))
+      throw new Error('expected a JSON array of patch rows');
+    return { path, patch };
+  } catch (error) {
+    throw new Error(
+      `Invalid composition layer (${path}): ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
 export async function writeCompositionFile(
   profileFile: string,
-  patch: CompositionPatch[],
+  {
+    layers,
+    patch,
+    schema,
+  }: Pick<CompositionSource, 'layers' | 'patch' | 'schema'>,
 ) {
   const file = compositionPath(profileFile);
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  const data = {
+    $schema: schema,
+    version: 1,
+    layers: layers?.map(({ path }) => path),
+    patch,
+  };
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(
-    file + '.tmp',
-    JSON.stringify({ version: 1, patch }, null, 2) + '\n',
-  );
-  await rename(file + '.tmp', file);
+  await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
+  try {
+    await rename(tmp, file);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
 }
 
 export async function readProfileRows(
@@ -215,7 +292,7 @@ export async function readProfileRows(
     profileFile,
     builtinRows.map(({ id }) => id),
   );
-  return resolveComposition(builtinRows, [], source.patch).rows;
+  return resolveComposition(builtinRows, [], source).rows;
 }
 
 async function readLegacyPatch(profileFile: string, builtinIds: string[]) {

@@ -70,6 +70,12 @@ function sourceField(body: Record<string, unknown>) {
 export function createMarketRoutes(
   catalog: Awaited<ReturnType<typeof createCatalog>>,
   runtime: Awaited<ReturnType<typeof bootHost>>,
+  issuePath: (
+    id: string,
+    version: string,
+    revision: string,
+    entry: string,
+  ) => string,
 ) {
   return async (
     req: IncomingMessage,
@@ -131,9 +137,9 @@ export function createMarketRoutes(
             installed: await runtime.marketInstalled(),
           });
         }
-        case 'POST /api/client-bundle':
+        case 'POST /api/client-entry':
         case 'POST /api/market/uninstall': {
-          const { id, version } = await readBody(req);
+          const { id, version, revision } = await readBody(req);
           if (
             !isMarketId(id) ||
             !isMarketVersion(version) ||
@@ -144,12 +150,30 @@ export function createMarketRoutes(
               400,
               'An exact market plugin ID and version are required',
             );
-          if (req.url === '/api/client-bundle') {
-            failure = 'Could not read market client bundle';
-            const code = await runtime.clientBundle(id, version);
-            return code === undefined
-              ? send(404, { error: 'Market client bundle is unavailable' })
-              : send(200, { code });
+          if (req.url === '/api/client-entry') {
+            if (
+              typeof revision !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(revision)
+            )
+              throw new MarketRequestError(
+                400,
+                'revision must be a lowercase SHA-256 hex digest',
+              );
+            failure = 'Could not locate client entry';
+            const plugin = (await runtime.stableSnapshot()).plugins.find(
+              (row) => row.id === id,
+            );
+            const client = plugin?.client;
+            if (
+              plugin?.state !== 'active' ||
+              !client ||
+              client.version !== version ||
+              client.revision !== revision
+            )
+              return send(404, { error: 'Client artifact unavailable' });
+            return send(200, {
+              path: issuePath(id, version, revision, client.entry),
+            });
           }
           failure = 'Could not uninstall the market plugin';
           const snapshot = await runtime.uninstallMarket(id, version);

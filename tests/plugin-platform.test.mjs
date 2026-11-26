@@ -6,7 +6,24 @@ import { createClientPlugins } from '../src/client/plugins.ts';
 import { validateMenu } from '../src/shared/contributions.ts';
 
 const active = (id) => ({ id, source: 'builtin', state: 'active' });
-const snapshot = (...plugins) => ({ plugins, report: null });
+const snapshot = (...plugins) => ({
+  bootId: 'test',
+  revision: 1,
+  plugins,
+  report: null,
+  clientGraph: {
+    entries: plugins
+      .filter((p) => p.state === 'active')
+      .map(({ id }) => ({
+        id,
+        kind: 'builtin',
+        version: '1',
+        revision: '1',
+        requires: [],
+      })),
+    blocked: [],
+  },
+});
 
 test('bundled plugin obeys defaults, dependency state, and host API version', async (t) => {
   const host = await bootHost(undefined, {

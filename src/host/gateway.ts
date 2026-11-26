@@ -1,20 +1,26 @@
+import { clientGrants } from './client-grants.ts';
 import type { BundledPlugin } from '../sdk/manifest.ts';
 import { createServer, type ServerResponse } from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  clientBundlePath,
+  clientEntryPath,
+  clientResourcePrefix,
   entryPath,
   eventsPath,
   snapshotPath,
+  type RuntimeSnapshot,
 } from '../shared/protocol.ts';
 import { createCatalog } from './market-catalog.ts';
 import { createMarketRoutes } from './market-routes.ts';
 import { bootHost } from './runtime.ts';
 
 interface Peer {
-  id: string;
-  res: ServerResponse;
-  timer: NodeJS.Timeout;
+  send(frame: string): void;
+  close(): void;
+}
+
+function snapshotFrame(snapshot: RuntimeSnapshot) {
+  return `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`;
 }
 
 function parseSince(value: string | null) {
@@ -31,59 +37,75 @@ export async function startGateway(
 ) {
   const catalog = createCatalog(profileFile);
   const runtime = await bootHost(profileFile, bundled);
-  const market = createMarketRoutes(catalog, runtime);
+  const grants = clientGrants();
+  const market = createMarketRoutes(catalog, runtime, grants.issue);
   const token = randomBytes(32).toString('hex');
   const peers = new Set<Peer>();
-  const unsubscribe = runtime.subscribe((change) => {
-    for (const peer of peers) writeEvent(peer, 'change', change);
-  });
-
-  function writeEvent(peer: Peer, name: string, data: unknown) {
-    if (peer.res.writableEnded || peer.res.destroyed) return;
-    try {
-      peer.res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
-    } catch {
-      // The response close handler removes the peer.
-    }
-  }
+  let committed: string;
+  let unsubscribe: (() => void) | undefined;
 
   function streamRuntime(res: ServerResponse) {
-    const id = randomUUID();
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
-      'X-KEM-Peer': id,
+      'X-KEM-Peer': randomUUID(),
       'Access-Control-Allow-Origin': origin,
     });
-    res.flushHeaders();
-    res.on('error', () => {});
-    const timer = setInterval(() => {
-      if (res.writableEnded || res.destroyed) return;
-      try {
-        res.write(': keepalive\n\n');
-      } catch {
-        // The response close handler removes the peer.
-      }
-    }, 20_000);
-    timer.unref();
-    const peer = { id, res, timer };
-    peers.add(peer);
+
     let closed = false;
-    const cleanup = () => {
+    let blocked = false;
+    let pending: string | undefined;
+
+    function cleanup() {
       if (closed) return;
       closed = true;
+      pending = undefined;
       clearInterval(timer);
+      res.off('drain', drain);
       peers.delete(peer);
+    }
+
+    function close() {
+      cleanup();
+      res.destroy();
+    }
+
+    function write(frame: string) {
+      if (res.writableEnded || res.destroyed) return close();
+      try {
+        blocked = !res.write(frame);
+      } catch {
+        close();
+      }
+    }
+
+    function drain() {
+      blocked = false;
+      if (pending === undefined) return;
+      const frame = pending;
+      pending = undefined;
+      write(frame);
+    }
+
+    const peer: Peer = {
+      send(frame) {
+        // Full snapshots can replace unsent frames; never queue a history.
+        if (blocked) pending = frame;
+        else write(frame);
+      },
+      close,
     };
+    const timer = setInterval(() => {
+      if (!blocked) write(': keepalive\n\n');
+    }, 20_000);
+    timer.unref();
+    peers.add(peer);
+    res.on('drain', drain);
     res.once('close', cleanup);
-    res.once('error', cleanup);
-    writeEvent(peer, 'ready', {
-      peer: id,
-      bootId: runtime.bootId(),
-      revision: runtime.revision(),
-    });
+    res.on('error', close);
+    peer.send(committed);
   }
 
   const server = createServer(async (req, res) => {
@@ -98,17 +120,57 @@ export async function startGateway(
       });
       res.end(body === undefined ? undefined : JSON.stringify(body));
     };
-    if (req.headers.origin !== undefined && req.headers.origin !== origin)
+    // Electron's file renderer serializes fetch origins as "null", but its
+    // native module loader can send "file://". Only accept that second form
+    // on scoped read-only asset URLs, never on application/management routes.
+    const resourceRequest =
+      req.method === 'GET' && !!req.url?.startsWith(clientResourcePrefix);
+    const requestOrigin = req.headers.origin;
+    const fileModule =
+      resourceRequest && origin === 'null' && requestOrigin === 'file://';
+    if (requestOrigin !== undefined && requestOrigin !== origin && !fileModule)
       return send(403);
-    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader(
+      'Access-Control-Allow-Origin',
+      fileModule ? 'file://' : origin,
+    );
+    res.setHeader('Vary', 'Origin');
     res.setHeader(
       'Access-Control-Allow-Headers',
       'Authorization, Content-Type',
     );
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     if (req.method === 'OPTIONS') return send(204);
+    if (resourceRequest && req.url) {
+      // Module imports and their relative asset requests cannot carry our API Bearer.
+      // The capability only grants reads from this immutable artifact generation.
+      const grant = grants.parse(req.url);
+      if (!grant) return send(404);
+      try {
+        const file = await runtime.clientResource(
+          grant.id,
+          grant.version,
+          grant.revision,
+          grant.path,
+        );
+        if (!file) return send(404);
+        res.writeHead(200, {
+          'Content-Type': file.contentType,
+          'Content-Length': file.bytes.byteLength,
+          'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy':
+            "default-src 'none'; frame-ancestors 'none'",
+        });
+        res.end(file.bytes);
+      } catch {
+        return send(404);
+      }
+      return;
+    }
     if (req.headers.authorization !== `Bearer ${token}`) return send(401);
-    if (req.url === clientBundlePath || req.url?.startsWith('/api/market/'))
+    if (req.url === clientEntryPath || req.url?.startsWith('/api/market/'))
       return market(req, res, send);
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     try {
@@ -148,7 +210,24 @@ export async function startGateway(
       send(500, { error: 'Plugin operation failed' });
     }
   });
+  async function shutdown() {
+    unsubscribe?.();
+    for (const peer of peers) peer.close();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await runtime.dispose();
+  }
+
   try {
+    // Seed from the runtime's committed state, then use only its published snapshots.
+    // A new peer never reads from the live Loader during a mutation.
+    committed = snapshotFrame(runtime.snapshot());
+    unsubscribe = runtime.subscribe((snapshot) => {
+      committed = snapshotFrame(snapshot);
+      for (const peer of peers) peer.send(committed);
+    });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
@@ -156,25 +235,13 @@ export async function startGateway(
     const address = server.address();
     if (!address || typeof address === 'string')
       throw new Error('Missing loopback port');
+    let closing: Promise<void> | undefined;
     return {
       connection: { endpoint: `http://127.0.0.1:${address.port}`, token },
-      async close() {
-        unsubscribe();
-        for (const peer of peers) {
-          clearInterval(peer.timer);
-          if (!peer.res.writableEnded) peer.res.end();
-        }
-        peers.clear();
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-          server.closeAllConnections();
-        });
-        await runtime.dispose();
-      },
+      close: () => (closing ??= shutdown()),
     };
   } catch (error) {
-    unsubscribe();
-    await runtime.dispose();
+    await shutdown();
     throw error;
   }
 }
