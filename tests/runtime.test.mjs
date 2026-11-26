@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { bootHost } from '../src/host/runtime.ts';
 import { startGateway } from '../src/host/gateway.ts';
 import { entryPath, snapshotPath } from '../src/shared/protocol.ts';
@@ -35,7 +35,13 @@ test('Loader suspends dependents, persists intent, and reapplies on service retu
     next.setEnabled('clock', true),
   ]);
   assert.ok(next.snapshot().report);
-  assert.equal(JSON.parse(await readFile(file)).clock, true);
+  const composition = JSON.parse(
+    await readFile(join(dirname(file), 'composition.json'), 'utf8'),
+  );
+  assert.equal(
+    composition.patch.some((row) => row.id === 'clock'),
+    false,
+  );
 });
 
 test('profile module config reaches apply and its effect is cleaned on disable', async (t) => {
@@ -60,6 +66,8 @@ test('profile module config reaches apply and its effect is cleaned on disable',
       id: 'sample',
       entry: './plugin.mjs',
       source: 'profile',
+      bundle: 'profile',
+      patched: true,
       enabled: true,
       state: 'active',
     },

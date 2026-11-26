@@ -11,10 +11,9 @@
   import type { PluginInfo } from '../shared/protocol';
   import { description, metadataRows, stateLabel } from './plugin-display';
 
-  let { plugins, busy, market, onInstall, onInstallLocal, onToggle, onToggleAll, onUninstall, supportsMarketWindows }: {
+  let { plugins, busy, market, onInstall, onInstallLocal, onToggle, onToggleAll, onUninstall }: {
     plugins: PluginInfo[];
     busy: boolean;
-    supportsMarketWindows: boolean;
     onUninstall: (id: string, version: string) => Promise<void>;
     market: MarketClient;
     onInstall: MarketClient['install'];
@@ -25,7 +24,7 @@
 
   function sourceLabel(plugin: PluginInfo) {
     if (plugin.source === 'local') return '本地插件包';
-    return plugin.managed ? 'Marketplace' : plugin.source === 'builtin' ? 'KEM built-in' : 'plugins.json';
+    return plugin.managed ? 'Marketplace' : plugin.source === 'builtin' ? 'KEM built-in' : 'composition.json';
   }
 
   let tab = $state('installed');
@@ -196,7 +195,6 @@
           <article class="detail-card empty-detail">Select a plugin to view details.</article>
         {/if}
       {:else}
-        {#if !supportsMarketWindows}<p class="empty" role="status">当前 Host 未提供市场插件窗口支持。</p>{/if}
         {#key sourcesRevision}
           <DiscoverPlugins {market} {busy} {onInstall} />
         {/key}

@@ -11,7 +11,7 @@ import { startGateway } from '../src/host/gateway.ts';
 const require = createRequire(import.meta.url);
 const tar = createRequire(require.resolve('npm/package.json'))('tar');
 
-test('imports a local archive offline, restores its window and rejects invalid replacements', async (t) => {
+test('imports a local archive offline, restores its client bundle and rejects invalid replacements', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'kem-local-import-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const folder = join(root, 'package');
@@ -23,11 +23,11 @@ test('imports a local archive offline, restores its window and rejects invalid r
       id: 'local-sample',
       apiVersion: 1,
       host: './host.mjs',
-      client: { entry: './index.html', label: 'Local sample' },
+      client: { entry: './client.js', label: 'Local sample' },
     },
   };
   await writeFile(join(folder, 'host.mjs'), 'export default function() {}');
-  await writeFile(join(folder, 'index.html'), '<p>Sample</p>');
+  await writeFile(join(folder, 'client.js'), 'export default "sample";');
   async function archive() {
     await writeFile(join(folder, 'package.json'), JSON.stringify(manifest));
     const file = join(root, 'plugin.tgz');
@@ -62,13 +62,13 @@ test('imports a local archive offline, restores its window and rejects invalid r
     assert.ok(plugin, 'Expected the uploaded plugin in the runtime snapshot');
     assert.equal(plugin.state, 'active');
     assert.equal(plugin.source, 'local');
-    assert.deepEqual(plugin.marketWindow, {
+    assert.deepEqual(plugin.client, {
       label: 'Local sample',
       version: manifest.version,
     });
     const selected = { id: plugin.id, version: manifest.version };
     manifest.version = '2.0.0';
-    manifest.kem.client.entry = './missing.html';
+    manifest.kem.client.entry = './missing.js';
     assert.equal(
       (await post('local', new Blob([await archive()]))).status,
       400,
@@ -76,9 +76,10 @@ test('imports a local archive offline, restores its window and rejects invalid r
     assert.equal((await post('local', new Blob(['invalid']))).status, 400);
     await gateway.close();
     gateway = await start();
-    assert.deepEqual(await (await post('client', selected)).json(), {
-      html: '<p>Sample</p>',
-    });
+    assert.deepEqual(
+      await (await request('/api/client-bundle', 'POST', selected)).json(),
+      { code: 'export default "sample";' },
+    );
     const removed = await post('uninstall', selected);
     assert.equal(
       (await removed.json()).plugins.some((p) => p.id === plugin.id),

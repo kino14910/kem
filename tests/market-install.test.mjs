@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startGateway } from '../src/host/gateway.ts';
-import { MAX_MARKET_HTML_BYTES } from '../src/host/market-install.ts';
+import { MAX_MARKET_CLIENT_BYTES } from '../src/host/market-install.ts';
 import { bootHost } from '../src/host/runtime.ts';
 
 const require = createRequire(import.meta.url);
@@ -221,14 +221,14 @@ function entry(runtime) {
 
 test('serializes market installs and upgrades, retains old files, and activates on reboot', async (t) => {
   const f = await fixture(t);
-  const window = { entry: './page.html', label: 'Player' };
+  const client = { entry: './client.js', label: 'Player' };
   const first = await f.plugin('1.0.0', {
-    kem: { client: window },
-    files: { 'page.html': '<p>v1</p>' },
+    kem: { client },
+    files: { 'client.js': 'export default "v1";' },
   });
   const next = await f.plugin('2.0.0', {
-    kem: { client: window },
-    files: { 'page.html': '<p>v2</p>' },
+    kem: { client },
+    files: { 'client.js': 'export default "v2";' },
   });
   const manual = '[{"id":"manual","name":"./manual.mjs","disabled":true}]';
   await writeFile(f.manual, manual);
@@ -241,12 +241,15 @@ test('serializes market installs and upgrades, retains old files, and activates 
       runtime.installMarket(first),
     ]);
     assert.equal(result.plugins.find((p) => p.id === id).state, 'active');
-    assert.deepEqual(entry(runtime).marketWindow, {
+    assert.deepEqual(entry(runtime).client, {
       label: 'Player',
       version: '1.0.0',
     });
-    assert.equal(await runtime.marketClient(id, '1.0.0'), '<p>v1</p>');
-    assert.equal(await runtime.marketClient(id, '2.0.0'), undefined);
+    assert.equal(
+      await runtime.clientBundle(id, '1.0.0'),
+      'export default "v1";',
+    );
+    assert.equal(await runtime.clientBundle(id, '2.0.0'), undefined);
     assert.deepEqual(runtime.marketInstalled(), { [id]: '1.0.0' });
     assert.equal(await readFile(f.events, 'utf8'), 'start 1.0.0 dependency\n');
     assert.match(
@@ -262,7 +265,7 @@ test('serializes market installs and upgrades, retains old files, and activates 
     await assert.rejects(readFile(f.lifecycle), { code: 'ENOENT' });
 
     await runtime.setEnabled(id, false);
-    assert.equal(await runtime.marketClient(id, '1.0.0'), undefined);
+    assert.equal(await runtime.clientBundle(id, '1.0.0'), undefined);
     const upgrade = runtime.installMarket(next);
     const enable = runtime.setEnabled(id, true);
     assert.equal(
@@ -303,17 +306,20 @@ test('serializes market installs and upgrades, retains old files, and activates 
       'disabled',
     );
     assert.equal(f.requests.length, requests);
-    assert.equal(await reopened.marketClient(id, '1.0.0'), undefined);
-    assert.equal(await reopened.marketClient(id, '2.0.0'), '<p>v2</p>');
+    assert.equal(await reopened.clientBundle(id, '1.0.0'), undefined);
+    assert.equal(
+      await reopened.clientBundle(id, '2.0.0'),
+      'export default "v2";',
+    );
     const [installed] = await json(f.inventory);
     const pkg = join(f.market, installed.directory, 'node_modules', name);
-    const html = join(pkg, 'page.html');
-    await writeFile(html, Buffer.alloc(MAX_MARKET_HTML_BYTES + 1, 32));
+    const bundle = join(pkg, 'client.js');
+    await writeFile(bundle, Buffer.alloc(MAX_MARKET_CLIENT_BYTES + 1, 32));
     await assert.rejects(
-      reopened.marketClient(id, '2.0.0'),
+      reopened.clientBundle(id, '2.0.0'),
       /Invalid market client file/,
     );
-    await writeFile(html, '<p>v2</p>');
+    await writeFile(bundle, 'export default "v2";');
     const manifest = join(pkg, 'package.json');
     const original = await json(manifest);
     await writeFile(
@@ -322,12 +328,12 @@ test('serializes market installs and upgrades, retains old files, and activates 
         ...original,
         kem: {
           ...original.kem,
-          client: { ...window, entry: './../outside.html' },
+          client: { ...client, entry: './../outside.js' },
         },
       }),
     );
     await assert.rejects(
-      reopened.marketClient(id, '2.0.0'),
+      reopened.clientBundle(id, '2.0.0'),
       /Invalid market client path/,
     );
     await writeFile(manifest, JSON.stringify(original));
@@ -339,7 +345,7 @@ test('serializes market installs and upgrades, retains old files, and activates 
         authorization,
         origin = 'http://localhost:5173',
       ) {
-        return fetch(endpoint + '/api/market/client', {
+        return fetch(endpoint + '/api/client-bundle', {
           method: 'POST',
           body: JSON.stringify({ id, version }),
           headers: { origin, ...(authorization && { authorization }) },
@@ -353,14 +359,14 @@ test('serializes market installs and upgrades, retains old files, and activates 
       assert.equal((await request('1.0.0', `Bearer ${token}`)).status, 404);
       assert.deepEqual(
         await (await request('2.0.0', `Bearer ${token}`)).json(),
-        { html: '<p>v2</p>' },
+        { code: 'export default "v2";' },
       );
     } finally {
       await gateway.close();
     }
     assert.equal(await reopened.uninstallMarket(id, '1.0.0'), undefined);
     await reopened.uninstallMarket(id, '2.0.0');
-    assert.equal(await reopened.marketClient(id, '2.0.0'), undefined);
+    assert.equal(await reopened.clientBundle(id, '2.0.0'), undefined);
     assert.deepEqual(reopened.marketInstalled(), {});
     assert.deepEqual(await json(f.inventory), []);
   } finally {
@@ -374,8 +380,8 @@ test('the migrated local-player respects both legacy profile intents on first ma
     await t.test(String(enabled), async (t) => {
       const f = await fixture(t, { pluginId });
       const target = await f.plugin('1.0.0', {
-        kem: { client: { entry: './page.html', label: 'Local player' } },
-        files: { 'page.html': '<p>player</p>' },
+        kem: { client: { entry: './client.js', label: 'Local player' } },
+        files: { 'client.js': 'export default "player";' },
       });
       await writeFile(f.file, JSON.stringify({ [pluginId]: enabled }));
       const runtime = await bootHost(f.file);
@@ -394,8 +400,8 @@ test('the migrated local-player respects both legacy profile intents on first ma
       try {
         assert.equal(state(reopened).enabled, enabled);
         assert.equal(
-          await reopened.marketClient(pluginId, '1.0.0'),
-          enabled ? '<p>player</p>' : undefined,
+          await reopened.clientBundle(pluginId, '1.0.0'),
+          enabled ? 'export default "player";' : undefined,
         );
         assert.deepEqual(await json(f.file), { [pluginId]: enabled });
         assert.equal(f.requests.length, requests);
@@ -434,8 +440,8 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
   try {
     for (const [changes, error] of [
       [{ id: 'clock' }, /conflicts with a built-in/],
-      [{ id: 'manual' }, /conflicts with.*plugins\.json/],
-      [{ name: '@kem-install/occupied' }, /conflicts with.*plugins\.json/],
+      [{ id: 'manual' }, /conflicts with.*profile entry/],
+      [{ name: '@kem-install/occupied' }, /conflicts with.*profile entry/],
       [{ name: '@kem-install/con.txt' }, /Invalid market install target/],
       [{ name: 'git+https://server/plugin' }, /Invalid market install target/],
       [{ version: '^1.0.0' }, /Invalid market install target/],
@@ -481,7 +487,9 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
     const fs = require('node:fs/promises');
     const rename = fs.rename;
     const mock = t.mock.method(fs, 'rename', (from, to) => {
-      if (to === f.inventory)
+      // The host resolves the market root, so compare the publication target by
+      // name instead of by the possibly short 8.3 path of the temp directory.
+      if (to.endsWith('inventory.json'))
         throw new Error('fixture inventory rename failure');
       return rename(from, to);
     });

@@ -50,11 +50,11 @@ export const labels: Record<PluginInfo['state'], string> = {
 };
 
 export function stateLabel(plugin: PluginInfo) {
-  return plugin.clientError ? '窗口失败' : labels[plugin.state];
+  return plugin.clientError ? '界面失败' : labels[plugin.state];
 }
 
 export function description(plugin: PluginInfo) {
-  if (plugin.clientError) return `窗口插件加载失败 · ${plugin.clientError}`;
+  if (plugin.clientError) return `客户端插件加载失败 · ${plugin.clientError}`;
   if (plugin.description) return plugin.description;
   if (plugin.id === 'clock') return '为插件提供启动时间';
   if (plugin.id === 'diagnostics') return '读取时钟服务并提供主机诊断';

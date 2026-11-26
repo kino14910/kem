@@ -1,5 +1,6 @@
-import type { BundledPlugin } from '../sdk/manifest';
+import type { BundledPlugin } from '../sdk/manifest.ts';
 import { startGateway } from './gateway.ts';
+import { dumpComposition } from './runtime.ts';
 
 const modules = import.meta.glob<BundledPlugin>('../plugins/*/manifest.ts', {
   eager: true,
@@ -11,33 +12,51 @@ const bundled = Object.fromEntries(
     manifest,
   ]),
 );
-const gateway = startGateway(
-  process.argv[2] ?? 'null',
-  process.argv[3],
-  bundled,
-);
-let stopping = false;
-async function shutdown() {
-  if (stopping) return;
-  stopping = true;
+
+if (process.argv.includes('--dump-config')) {
   try {
-    await (await gateway).close();
-  } finally {
-    if (process.connected) process.disconnect?.();
-  }
-}
-process.on('message', (message) => {
-  if (message === 'shutdown') void shutdown();
-});
-process.on('disconnect', shutdown);
-process.on('SIGTERM', shutdown);
-gateway
-  .then(({ connection }) => {
-    if (!stopping && process.connected)
-      process.send?.({ type: 'ready', connection });
-  })
-  .catch((error) => {
-    console.error(error);
+    const config = await dumpComposition(process.argv[3], bundled);
+    if (process.send)
+      process.send({ type: 'dump', config }, () => process.disconnect?.());
+    else process.stdout.write(JSON.stringify(config, null, 2) + '\n');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (process.send)
+      process.send({ type: 'dump-error', error: message }, () =>
+        process.disconnect?.(),
+      );
+    else console.error(message);
     process.exitCode = 1;
-    if (process.connected) process.disconnect?.();
+  }
+} else {
+  const gateway = startGateway(
+    process.argv[2] ?? 'null',
+    process.argv[3],
+    bundled,
+  );
+  let stopping = false;
+  async function shutdown() {
+    if (stopping) return;
+    stopping = true;
+    try {
+      await (await gateway).close();
+    } finally {
+      if (process.connected) process.disconnect?.();
+    }
+  }
+  process.on('message', (message) => {
+    if (message === 'shutdown') void shutdown();
   });
+  process.on('disconnect', shutdown);
+  process.on('SIGTERM', shutdown);
+  gateway
+    .then(({ connection }) => {
+      if (!stopping && process.connected)
+        process.send?.({ type: 'ready', connection });
+    })
+    .catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+      if (process.connected) process.disconnect?.();
+    });
+}

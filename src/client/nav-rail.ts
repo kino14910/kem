@@ -10,7 +10,6 @@ export interface RailItem {
   placement?: 'main' | 'footer';
   panelId?: string;
   view?: Component;
-  marketWindow?: true;
 }
 interface RailState {
   items: RailItem[];

@@ -5,9 +5,8 @@ import type { ProxySettings, ProxySettingsDto } from './proxy-settings';
 
 export interface DesktopBridge {
   contributions: ContributionBridge;
-  openMarketWindow(id: string, version: string): Promise<string>;
-  closeMarketWindow(url: string): Promise<void>;
   connect(): Promise<Connection>;
+  reloadHost(): Promise<void>;
   getAppearance(): Promise<Appearance>;
   setAppearance(settings: Appearance): Promise<Appearance>;
   getProxy(): Promise<ProxySettingsDto>;

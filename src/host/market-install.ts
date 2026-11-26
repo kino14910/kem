@@ -258,7 +258,7 @@ interface ClientManifest {
   label: string;
 }
 
-export const MAX_MARKET_HTML_BYTES = 2 * 1024 * 1024;
+export const MAX_MARKET_CLIENT_BYTES = 4 * 1024 * 1024;
 
 function parseClient(value: unknown): ClientManifest | undefined {
   if (value === undefined) return;
@@ -267,7 +267,7 @@ function parseClient(value: unknown): ClientManifest | undefined {
     typeof entry !== 'string' ||
     entry.length > 240 ||
     !entry.startsWith('./') ||
-    !/\.html?$/i.test(entry) ||
+    !/\.m?js$/i.test(entry) ||
     typeof label !== 'string' ||
     !label.trim() ||
     label.length > 80 ||
@@ -289,10 +289,10 @@ function parseClient(value: unknown): ClientManifest | undefined {
   return { parts, label: label.trim() };
 }
 
-async function readClientHtml(packageDir: string, { parts }: ClientManifest) {
+async function readClientBundle(packageDir: string, { parts }: ClientManifest) {
   const path = join(packageDir, ...parts);
   const info = await lstat(path);
-  if (!info.isFile() || info.size > MAX_MARKET_HTML_BYTES)
+  if (!info.isFile() || info.size > MAX_MARKET_CLIENT_BYTES)
     throw new Error('Invalid market client file');
   const canonical = await checkedFile(packageDir, path);
   if (relative(path, canonical) !== '')
@@ -300,7 +300,7 @@ async function readClientHtml(packageDir: string, { parts }: ClientManifest) {
   const file = await open(canonical, 'r');
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size > MAX_MARKET_HTML_BYTES)
+    if (!stat.isFile() || stat.size > MAX_MARKET_CLIENT_BYTES)
       throw new Error('Invalid market client file');
     const buffer = Buffer.alloc(stat.size + 1);
     let size = 0;
@@ -316,12 +316,12 @@ async function readClientHtml(packageDir: string, { parts }: ClientManifest) {
     }
     if (size !== stat.size || !size)
       throw new Error('Invalid market client size');
-    const html = new TextDecoder('utf-8', { fatal: true }).decode(
+    const code = new TextDecoder('utf-8', { fatal: true }).decode(
       buffer.subarray(0, size),
     );
-    if (!html.trim() || html.includes('\0'))
-      throw new Error('Invalid market client HTML');
-    return html;
+    if (!code.trim() || code.includes('\0'))
+      throw new Error('Invalid market client bundle');
+    return code;
   } finally {
     await file.close();
   }
@@ -402,12 +402,12 @@ export async function marketEntry(
     directory,
     pkg,
   );
-  if (client && validateClient) await readClientHtml(packageDir, client);
+  if (client && validateClient) await readClientBundle(packageDir, client);
   const entry: EntryOptions = { id: pkg.id, name };
   return {
     entry,
     ...(client && {
-      marketWindow: { label: client.label, version: pkg.version },
+      client: { label: client.label, version: pkg.version },
     }),
     metadata: {
       ...pkg.metadata,
@@ -425,7 +425,7 @@ export async function readMarketClient(root: string, pkg: MarketPackage) {
     join(canonical, pkg.directory),
   );
   const { packageDir, client } = await verifyPackage(directory, pkg);
-  if (client) return readClientHtml(packageDir, client);
+  if (client) return readClientBundle(packageDir, client);
 }
 
 export async function removeMarketPackage(root: string, pkg: MarketPackage) {

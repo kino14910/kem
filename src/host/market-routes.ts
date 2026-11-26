@@ -131,7 +131,7 @@ export function createMarketRoutes(
             installed: await runtime.marketInstalled(),
           });
         }
-        case 'POST /api/market/client':
+        case 'POST /api/client-bundle':
         case 'POST /api/market/uninstall': {
           const { id, version } = await readBody(req);
           if (
@@ -144,12 +144,12 @@ export function createMarketRoutes(
               400,
               'An exact market plugin ID and version are required',
             );
-          if (req.url === '/api/market/client') {
-            failure = 'Could not read market window';
-            const html = await runtime.marketClient(id, version);
-            return html === undefined
-              ? send(404, { error: 'Market window is unavailable' })
-              : send(200, { html });
+          if (req.url === '/api/client-bundle') {
+            failure = 'Could not read market client bundle';
+            const code = await runtime.clientBundle(id, version);
+            return code === undefined
+              ? send(404, { error: 'Market client bundle is unavailable' })
+              : send(200, { code });
           }
           failure = 'Could not uninstall the market plugin';
           const snapshot = await runtime.uninstallMarket(id, version);

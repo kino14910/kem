@@ -6,6 +6,8 @@ export interface BundledPlugin {
   author: string;
   version: string;
   description: string;
+  /** Built-in composition bundle; defaults to `kem`. */
+  bundle?: string;
   defaultEnabled?: boolean;
   host?: Plugin;
 }

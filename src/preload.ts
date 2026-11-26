@@ -18,11 +18,8 @@ const bridge: DesktopBridge = {
       };
     },
   },
-  openMarketWindow: (id, version) =>
-    ipcRenderer.invoke('kem:market-window:open', id, version),
-  closeMarketWindow: (url) =>
-    ipcRenderer.invoke('kem:market-window:close', url),
   connect: () => ipcRenderer.invoke('kem:connection'),
+  reloadHost: () => ipcRenderer.invoke('kem:host:reload'),
   getAppearance: () => ipcRenderer.invoke('kem:appearance:get'),
   setAppearance: (settings) =>
     ipcRenderer.invoke('kem:appearance:set', settings),

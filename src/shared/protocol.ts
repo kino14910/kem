@@ -7,7 +7,7 @@ export interface Connection {
   token: string;
 }
 
-export interface MarketWindowInfo {
+export interface ClientInfo {
   label: string;
   version: string;
 }
@@ -18,8 +18,10 @@ export interface PluginInfo {
   source: 'builtin' | 'profile' | 'local';
   description?: string;
   metadata?: ReleaseMetadata & { version: string };
+  bundle?: string;
+  patched?: boolean;
   managed?: true;
-  marketWindow?: MarketWindowInfo;
+  client?: ClientInfo;
   clientError?: string;
   enabled: boolean;
   state:
@@ -32,13 +34,21 @@ export interface PluginInfo {
     | 'disabled';
 }
 
+export interface RuntimeChange {
+  revision: number;
+  ids: string[];
+}
+
 export interface RuntimeSnapshot {
+  bootId: string;
+  revision: number;
   plugins: PluginInfo[];
   report: { platform: string; startedAt: string } | null;
-  marketWindows?: 1;
 }
 
 export const snapshotPath = '/api/runtime';
+export const eventsPath = '/api/runtime/events';
+export const clientBundlePath = '/api/client-bundle';
 export function entryPath(id: string, enabled: boolean) {
   return `${snapshotPath}/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`;
 }

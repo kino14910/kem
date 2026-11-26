@@ -4,28 +4,25 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { marketEntry, type MarketPackage } from './market-install.ts';
 
-// The editable module list is separate from the UI's atomic enable/disable overrides.
-export async function loadEntries(
+// Read the pre-composition module list. A composition.json supersedes it.
+export async function readLegacyEntries(
   file: string | undefined,
-  builtins: string[],
+  builtinIds: string[],
 ): Promise<EntryOptions[]> {
-  const entries: EntryOptions[] = builtins.map((id) => ({
-    id,
-    name: `cordis:${id}`,
-  }));
-  if (!file) return entries;
+  if (!file) return [];
   let extra: unknown;
   try {
     extra = JSON.parse(
       await readFile(join(dirname(file), 'plugins.json'), 'utf8'),
     );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return entries;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
   if (!Array.isArray(extra))
     throw new Error('plugins.json must contain an array of Loader entries');
-  const ids = new Set(builtins);
+  const entries: EntryOptions[] = [];
+  const ids = new Set(builtinIds);
   for (const item of extra) {
     if (
       !item ||
@@ -51,6 +48,28 @@ export async function loadEntries(
   return entries;
 }
 
+// Read the pre-composition enable map. A composition.json supersedes it.
+export async function readLegacyProfile(
+  file: string | undefined,
+): Promise<Record<string, boolean>> {
+  if (!file) return {};
+  try {
+    const value = JSON.parse(await readFile(file, 'utf8'));
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value) ||
+      Object.values(value).some((enabled) => typeof enabled !== 'boolean')
+    ) {
+      throw new Error('Invalid plugin profile');
+    }
+    return value;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
 // A managed ID and npm package name each belong to a single Loader entry.
 export function assertMarketOwnership(
   target: MarketTarget,
@@ -59,7 +78,7 @@ export function assertMarketOwnership(
 ) {
   if (entries.some(({ id }) => id === target.id)) {
     throw new Error(
-      `Market plugin ${target.id} conflicts with a built-in or plugins.json entry`,
+      `Market plugin ${target.id} conflicts with a built-in or profile entry`,
     );
   }
   if (
@@ -71,7 +90,7 @@ export function assertMarketOwnership(
     })
   ) {
     throw new Error(
-      `Market package ${target.name} conflicts with a plugins.json entry`,
+      `Market package ${target.name} conflicts with a profile entry`,
     );
   }
   const owned = inventory.find(({ id }) => id === target.id);
