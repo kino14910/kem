@@ -6,7 +6,7 @@
 
 新 profile 没有默认源。选定源后可以搜索，并在确认对话框核对插件 ID、npm 包名、精确版本、registry 和 API 版本。首次安装默认启用。有同 ID 的历史启停记录时沿用记录，包括迁出的 `local-player`。可在运行时列表启停，或在「插件 → INSTALLED」选中市场插件并卸载。升级保留启停选择，启用中的候选版本如果激活失败，Host 会恢复旧版本。移除索引源只移除发现入口，已安装的版本仍可运行，重启后也会保留。
 
-Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node `fetch` 获取，registry 安装由 Host 启动的 npm 进程执行，两者各自走 Node/npm 网络路径。选择源和插件相当于信任其发布方。Host 插件及其依赖以当前用户身份执行，具有该用户的权限。市场支持 API v1 的 Host 模块和可选沙箱 HTML 页面。
+Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node `fetch` 获取，registry 安装由 Host 启动的 npm 进程执行，两者各自走 Node/npm 网络路径。选择源和插件相当于信任其发布方。Host 插件及其依赖以当前用户身份执行，具有该用户的权限。市场支持 API v1 的 Host 模块和可选的客户端 UI 包，后者在 Renderer 的 Cordis 树中与随应用构建的插件同等运行。
 
 ## 发布 npm 包
 
@@ -30,30 +30,50 @@ Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node
 
 `id` 以小写字母开头，后续允许小写字母、数字和连字符，总长最多 64 个字符。保持 ID、包名和 registry 稳定。Host 拒绝内置插件或手工 `plugins.json` 的冲突，也会拒绝把已管理的 ID 切换到另一包名或 registry。`host` 是包内以 `./` 开头的路径。安装使用精确版本和锁文件，禁用 npm lifecycle scripts 和 Git、本地文件、目录依赖，因此发布包应包含可直接使用的构建产物。
 
-## 市场窗口页面
+## 客户端插件包
 
-在 npm 包的 `package.json` 中提供 `kem.client` 即可声明窗口，例如 `"client": { "entry": "./player.html", "label": "本地播放器" }`。`kem.host` 仍然必填，纯窗口插件可导出空函数。Host 从已提交的安装清单核对精确版本及启用状态，再在包内读取最多 2 MiB 的 UTF-8 HTML。页面需要自包含，脚本和样式应内联，可使用 `data:` 或 `blob:` 作为图片、媒体和字体资源。播放器可通过文件输入选择本地媒体。
+在 npm 包的 `package.json` 中提供 `kem.client` 即可声明界面，例如 `"client": { "entry": "./dist/client.js", "label": "本地播放器" }`。`kem.host` 仍然必填，纯界面插件可导出空函数。Host 从已提交的安装清单核对精确版本及启用状态，再在包内读取最多 4 MiB 的 UTF-8 JavaScript。
 
-Electron 将页面装入 `sandbox="allow-scripts"` 的独立 iframe。页面没有 KEM preload、Host 地址、token 或包的文件系统路径。窗口禁止子页面访问远程网络、打开弹窗及跳转。托盘和浮窗由主窗口转发，Node Host 模块仍按可信代码执行。
+```json
+{
+  "kem": {
+    "id": "local-player",
+    "apiVersion": 1,
+    "host": "./host.mjs",
+    "client": { "entry": "./dist/client.js", "label": "本地播放器" }
+  }
+}
+```
 
-子页面在加载时注册 `message` 监听器。父页面在 iframe `load` 时发送 `{type:'kem:init'}` 和一个 `MessageChannel` port。子页面校验 `event.source === parent` 后从 `event.ports[0]` 取得端口。端口消息如下。
+`entry` 必须是包内以 `./` 开头、以 `.js` 或 `.mjs` 结尾的文件。包被求值成单个自执行函数，导出 Cordis 插件：
 
-| 方向 | 消息 |
-| --- | --- |
-| 插件 → 父 | `{type:'menu',items:[{id,label,enabled?}]}`，替换当前页面的托盘项。空数组清除，最多 32 项。 |
-| 插件 → 父 | `{type:'caption',text}`，更新最多 2048 字符的纯文本浮窗。`null` 关闭。 |
-| 父 → 插件 | `{type:'action',id}`，转发当前作用域中启用的托盘操作。 |
+```js
+// 构建产物形态：一个 IIFE，挂到 __KEM_CLIENT_PLUGIN__
+var __KEM_CLIENT_PLUGIN__ = (function (KEM_PLATFORM) { /* ... */ })(...);
+```
 
-导航切换保留页面实例。停用、升级、卸载或销毁主窗口会关闭端口和桌面作用域并移除 iframe。升级换用新实例，当前曲库与播放位置需重新选择。离线重启可从已安装版本恢复窗口。未提供 `marketWindows: 1` 的旧 Host 在市场页显示缺少窗口支持提示。卸载移除当前版本及安装记录，保留启停偏好和先前升级留下的安装目录。
+插件在 Renderer 里与内置客户端插件共用同一个 Cordis 树、同一个 Svelte 运行时和同一个 document。因此导航页、底栏和桌面贡献共享模块状态，不需要跨帧消息。可贡献的能力如下。
 
-### Electron smoke
+| 能力       | 调用                                                      | 说明                                                            |
+| ---------- | --------------------------------------------------------- | --------------------------------------------------------------- |
+| 导航页     | `ctx.navRail.add({ id, label, icon?, placement?, view })` | `view` 是 Svelte 组件，`placement` 取 `main` 或 `footer`。      |
+| 底栏       | `ctx.surfaces.register('footer', id, component)`          | 常驻主界面底部，跨导航页保持挂载。                              |
+| 侧栏       | `ctx.surfaces.register('sidebar', id, component)`         | 与底栏同契约，按需使用。                                        |
+| 托盘与浮窗 | `ctx.effect` + `useDesktop(ctx, onAction)`                | 与随应用构建的插件一致，见 [插件架构](plugin-architecture.md)。 |
 
-在 KEM 根目录运行 `node scripts/prepare-market-window-smoke.mjs`，然后执行它输出的 `pnpm start -- --user-data-dir=…`。脚本在 `node_modules/.cache` 建立隔离 profile 并预置已安装记录，可离线验证 Electron 窗口。传入 Sol 包的 `player.html` 路径可用实际播放器替换通用夹具。
+`inject` 必须声明用到的服务，例如 `inject: ['navRail', 'surfaces']`。Cordis 在插件停用、升级、卸载时回收 Fiber，导航项、底栏、托盘、浮窗和组件订阅一并释放；升级后的新版本重新挂载，状态回到初始值。停用期间 Host 拒绝下发客户端包，刷新快照即可看到界面消失。
 
-1. 打开「Market window smoke」，检查 `Channel ready`，点击 `Show desktop caption` 并检查歌词窗文本。
-2. 切到「运行时」再切回，检查计数继续增加。右键托盘图标选择 `Market smoke ping`，页面应显示 `ping`。
-3. 在「运行时」停用 `window-smoke`，确认导航、托盘项和浮窗消失。重新启用后应重新建立页面与通道。关闭窗口、用同一命令重启可验证持久化。
-4. 在「插件 → INSTALLED」选中 `window-smoke`，卸载并确认导航及贡献消失。市场下载安装、升级与回滚由 `pnpm test` 的本地 HTTPS registry 测试覆盖。
+构建约束：bundle 必须是单文件，`svelte`、`svelte/internal/client`、`svelte/store`、`svelte/reactivity`、`svelte/internal/disclose-version` 保持 external，由宿主通过 `KEM_PLATFORM` 注入唯一副本。组件样式需内联到 bundle（`css: 'injected'`），不要产出旁路 `.css` 文件。`kem-local-player` 仓库的 `vite.config.ts` 是可直接复制的参考配置。
+
+## 客户端包验收
+
+在 `kem-local-player` 运行 `pnpm test`，构建产物为 `dist/client.js`，测试会校验它没有残留 ESM 语法并导出 `{ inject: ['navRail', 'surfaces'], apply }`。随后 `pnpm pack` 得到 `.tgz`，在 KEM 的「插件 → 导入本地插件」导入并启用。
+
+1. 打开导航「本地播放器」，选择音频文件夹，确认底栏出现同一首曲目的控制条，播放进度同步。
+2. 切换导航到「运行时」再切回，底栏保持挂载，播放不中断。
+3. 右键托盘图标选择「播放 / 暂停」，浮窗显示当前曲目与歌词。
+4. 在「运行时」停用插件，导航项、底栏和托盘项同时消失；重新启用后全部恢复且曲库清空。
+5. 在「插件 → INSTALLED」卸载，确认上述贡献全部消失。市场下载、升级与回滚由 `pnpm test` 的本地 HTTPS registry 测试覆盖。
 
 ## 生成和部署索引
 
@@ -82,11 +102,13 @@ pnpm market:generate --registry https://npm.example.org/ --title "团队插件" 
 | `POST /api/market/sources/add`    | `{ source }`                                          | `{ sources }`                 |
 | `POST /api/market/sources/remove` | `{ source }`                                          | `{ sources }`                 |
 | `POST /api/market/search`         | `{ source, query, page, refresh }`                    | `{ items, total, installed }` |
-| `POST /api/market/client`         | `{ id, version }`                                     | `{ html }`                    |
+| `POST /api/client-bundle`         | `{ id, version }`                                     | `{ code }`                    |
 | `POST /api/market/uninstall`      | `{ id, version }`                                     | RuntimeSnapshot               |
 | `POST /api/market/install`        | `{ source, id, name, version, registry, apiVersion }` | `{ installed }`               |
 
-`source` 是索引的 URL。搜索从第 1 页起，每页 20 项，`query: ""` 匹配全部。`installed` 是插件 ID 到已安装版本的映射。安装前 Host 从已配置的索引重新解析目标，确认字段必须匹配。npm 将包装入临时目录，Host 验证锁文件和 `kem` 声明，通过后才提交安装清单。索引源位于 `profile.json.market-sources.json`，启停选择位于 `profile.json`，已安装包和 `inventory.json` 位于同级的 `market-packages/` 下。
+`/api/client-bundle` 返回已安装版本的客户端 bundle 源码，其他市场路由都在 `/api/market/` 下。运行时快照的 `revision`、`since` 和 SSE 事件流见[插件架构](plugin-architecture.md#状态同步)。
+
+`source` 是索引的 URL。搜索从第 1 页起，每页 20 项，`query: ""` 匹配全部。`installed` 是插件 ID 到已安装版本的映射。安装前 Host 从已配置的索引重新解析目标，确认字段必须匹配。npm 将包装入临时目录，Host 验证锁文件和 `kem` 声明，通过后才提交安装清单。索引源位于 `profile.json.market-sources.json`，启停选择位于 `composition.json`（旧 `profile.json` 在没有组合文件时仍会导入），已安装包和 `inventory.json` 位于同级的 `market-packages/` 下。
 
 ## Windows 打包验收
 

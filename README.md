@@ -21,10 +21,19 @@ pnpm start
 
 ## 添加 Host 插件
 
-在 Electron 的 `userData` 目录（Windows 默认为 `%APPDATA%\kem`）创建 `plugins.json` 和 `sample.mjs`，然后重启应用。`plugins.json` 描述 Loader entry，`profile.json` 由控制台保存各 entry 的启停选择。Host 以当前用户身份执行这些模块，请使用受信任的插件。
+在 Electron 的 `userData` 目录（Windows 默认为 `%APPDATA%\kem`）创建 `composition.json` 和 `sample.mjs`，然后重启应用。`composition.json` 是有序的组合 patch；`disabled` 只记录与内置层的差异。Host 以当前用户身份执行这些模块，请使用受信任的插件。
 
 ```json
-[{ "id": "sample", "name": "./sample.mjs", "config": { "label": "Sample" } }]
+{
+  "version": 1,
+  "patch": [
+    {
+      "id": "sample",
+      "name": "./sample.mjs",
+      "config": { "label": "Sample" }
+    }
+  ]
+}
 ```
 
 ```js
@@ -43,12 +52,14 @@ export default {
 };
 ```
 
+旧版的 `plugins.json` 与 `profile.json` 会在没有 `composition.json` 时按旧语义导入；第一次在界面启停插件会生成 `composition.json`，此后旧文件不再参与组合。运行 `pnpm composition:dump`（后面直接跟 profile 路径）或打包后的 `kem --dump-config` 可打印最终 Loader 行、待安装选择和诊断信息。外部修改 `composition.json` 后，在「运行时」页点击「重载 Host」即可让 Host 重新读取；重载会重启全部插件并清空插件内存态。
+
 ## 实现范围
 
-- `src/host` 从 profile 组装插件，提供状态查询、启停和关闭时回收的 loopback HTTP 网关。
+- `src/host` 从 `composition.json`（或旧版 `plugins.json` / `profile.json`）组装插件，提供状态查询、启停、revision/SSE 推送和关闭时回收的 loopback HTTP 网关。
 - `src/main.ts` 管理 Host 与窗口生命周期。preload 仅向应用页面的主 frame 提供连接参数，HTTP 请求使用每次启动生成的 token。
-- `src/client` 提供面板插槽、控制台和诊断面板。内置客户端插件用 `ctx.effect` 将插槽注册绑定到 Fiber 的生命周期。
-- 支持本地和市场 Host 插件，以及随应用构建的客户端插件。外部 Svelte 客户端包构建和 HMR 属于后续平台工作。
+- `src/client` 提供导航、面板插槽、底栏/侧栏区域和控制台。内置与市场客户端插件共用同一个 Cordis 树和 Svelte 运行时，贡献都绑定到插件 Fiber；每个窗口持有独立 SSE peer，断线后按 revision 全量重同步。
+- 支持本地和市场 Host 插件，以及随应用构建的源码客户端插件和市场客户端 bundle（`kem.client.entry`）。
 
 ## 插件市场
 
@@ -58,15 +69,16 @@ export default {
 
 ## 客户端导航插件
 
-在 Renderer 的 Cordis 树用 `ctx.plugin()` 安装客户端插件，声明 `inject: ['navRail']`，然后注册 Svelte 页面。`placement` 可取 `main` 或 `footer`，默认位于主导航区。
+在 Renderer 的 Cordis 树用 `ctx.plugin()` 安装客户端插件，声明 `inject: ['navRail', 'surfaces']`，然后注册 Svelte 页面和常驻区域。`placement` 可取 `main` 或 `footer`，默认位于主导航区。
 
 ```ts
 import type { Context } from '@deepseek-ai/cordis';
 import { FileText } from '@lucide/svelte';
 import Report from './Report.svelte';
+import ReportBar from './ReportBar.svelte';
 
 export default {
-  inject: ['navRail'],
+  inject: ['navRail', 'surfaces'],
   apply(ctx: Context) {
     ctx.navRail.add({
       id: 'reports',
@@ -74,16 +86,17 @@ export default {
       icon: FileText,
       view: Report,
     });
+    ctx.surfaces.register('footer', 'reports', ReportBar);
   },
 };
 ```
 
-插件运行期间可调用 `await ctx.navRail.remove('reports')`，也可调用 `add` 返回的清理函数。Cordis 在插件卸载时回收该插件的全部入口。`id` 在同一窗口内唯一。
+插件运行期间可调用 `await ctx.navRail.remove('reports')`，也可调用 `add` 返回的清理函数。Cordis 在插件卸载时回收该插件的全部入口。`id` 在同一窗口内唯一。底栏和侧栏在导航切换时保持挂载，因此与导航页共享同一模块状态。
 
 底部的设置页可配置 Electron 会话的系统、直连和手动代理。设置保存在 `userData/settings.json`，界面显示 Chromium 对 GitHub API 地址解析出的代理。窗口顶部可拖动，按 F12 打开或关闭开发者工具。
 
 ## 本地播放器与插件开发
 
-从配置的市场源安装 `local-player`，启用后打开导航栏的「本地播放器」并选择音乐文件夹。播放器支持托盘控制和同目录、同名 `.lrc` 的桌面歌词。切换导航会继续播放。停用、升级、卸载或关闭窗口会释放旧页面、音频和桌面资源。
+从配置的市场源安装 `local-player`，或导入其 `.tgz`，启用后打开导航栏的「本地播放器」并选择音乐文件夹。播放器支持托盘控制和同目录、同名 `.lrc` 的桌面歌词，底栏显示当前曲目与歌词。切换导航时底栏保持挂载、播放不中断。停用、升级、卸载或关闭窗口会释放旧页面、音频和桌面资源。
 
-市场包的 HTML 页面契约和 Electron 验收步骤见 [插件市场](docs/plugin-market.md)。随 fork 构建的 Svelte/Host 插件仍可使用现有 SDK，见 [插件架构与 fork 开发指南](docs/plugin-architecture.md)。
+市场客户端包的构建契约与验收步骤见 [插件市场](docs/plugin-market.md)。随 fork 构建的 Svelte/Host 插件仍可使用现有 SDK，见 [插件架构与 fork 开发指南](docs/plugin-architecture.md)。
