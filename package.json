@@ -24,9 +24,6 @@
     "build": "vite build --config vite.host.config.mts && vite build --config vite.renderer.config.mts",
     "composition:dump": "vite build --config vite.host.config.mts && node .vite/build/host.mjs --dump-config"
   },
-  "devEngines": {
-    "packageManager": "pnpm@11.21.0"
-  },
   "peerDependencies": {
     "electron-winstaller": "^5.4.0"
   },
