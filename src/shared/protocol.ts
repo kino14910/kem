@@ -1,4 +1,8 @@
 import type { ReleaseMetadata } from './market-index.ts';
+import type {
+  PluginConfiguration,
+  PluginSettingValue,
+} from './plugin-settings.ts';
 
 export const MAX_LOCAL_ARCHIVE_BYTES = 32 * 1024 * 1024;
 
@@ -33,7 +37,7 @@ export interface ClientInfo {
 export interface PluginInfo {
   id: string;
   entry: string;
-  source: 'builtin' | 'profile' | 'local';
+  source: 'builtin' | 'profile' | 'local' | 'dev';
   description?: string;
   metadata?: ReleaseMetadata & { version: string };
   bundle?: string;
@@ -41,6 +45,10 @@ export interface PluginInfo {
   managed?: true;
   client?: ClientInfo;
   clientError?: string;
+  /** Settings declared by the plugin; rendered by the Settings page. */
+  configuration?: PluginConfiguration;
+  /** Effective values for declared keys (stored value or declared default). */
+  settings?: Record<string, PluginSettingValue>;
   enabled: boolean;
   state:
     | 'active'

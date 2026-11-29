@@ -33,6 +33,12 @@ if (process.argv.includes('--dump-config')) {
     process.argv[2] ?? 'null',
     process.argv[3],
     bundled,
+    {
+      persistPluginSetting(key, value) {
+        if (process.connected)
+          process.send?.({ type: 'plugin-setting', key, value });
+      },
+    },
   );
   let stopping = false;
   async function shutdown() {
@@ -46,6 +52,14 @@ if (process.argv.includes('--dump-config')) {
   }
   process.on('message', (message) => {
     if (message === 'shutdown') void shutdown();
+    else if (
+      typeof message === 'object' &&
+      message !== null &&
+      (message as { type?: unknown }).type === 'plugin-settings'
+    )
+      void gateway
+        .then(({ refreshPluginSettings }) => refreshPluginSettings())
+        .catch((error) => console.warn('无法刷新插件设置', error));
   });
   process.on('disconnect', shutdown);
   process.on('SIGTERM', shutdown);

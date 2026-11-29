@@ -25,6 +25,11 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke('kem:appearance:set', settings),
   getProxy: () => ipcRenderer.invoke('kem:proxy:get'),
   setProxy: (settings) => ipcRenderer.invoke('kem:proxy:set', settings),
+  getDevPlugin: () => ipcRenderer.invoke('kem:dev-plugin:get'),
+  setDevPlugin: (directory) =>
+    ipcRenderer.invoke('kem:dev-plugin:set', directory),
+  setPluginSetting: (key, value) =>
+    ipcRenderer.invoke('kem:plugin-setting:set', key, value),
 };
 if (process.argv.includes('--kem-caption')) {
   ipcRenderer.on('kem:caption', (_event, text: string) => {

@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { loadClientArtifact, parseClientArtifact } from './client-artifact.ts';
+import { parsePluginConfiguration } from '../shared/plugin-settings.ts';
 import {
   DEFAULT_MARKET_REGISTRY,
   isMarketId,
@@ -313,6 +314,10 @@ async function verifyPackage(directory: string, target: MarketTarget) {
     packageDir,
     privateFiles: [manifestPath, host],
     client: parseClientArtifact(kem.client),
+    configuration:
+      kem.configuration === undefined
+        ? undefined
+        : parsePluginConfiguration(kem.configuration, target.id),
   };
 }
 
@@ -343,13 +348,14 @@ export async function marketEntry(root: string, pkg: MarketPackage) {
     join(canonical, pkg.directory),
   );
   await verifyLockfile(directory, pkg);
-  const { name, author, packageDir, privateFiles, client } =
+  const { name, author, packageDir, privateFiles, client, configuration } =
     await verifyPackage(directory, pkg);
   const artifact =
     client && (await loadClientArtifact(packageDir, client, privateFiles));
   const entry: EntryOptions = { id: pkg.id, name };
   return {
     entry,
+    ...(configuration && { configuration }),
     ...(client &&
       artifact && {
         client: {

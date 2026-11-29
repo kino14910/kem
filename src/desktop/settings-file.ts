@@ -6,6 +6,11 @@ import {
   validateAppearance,
 } from '../shared/appearance.ts';
 import {
+  isPluginSettingKey,
+  MAX_PLUGIN_SETTING_TEXT,
+  type PluginSettingValue,
+} from '../shared/plugin-settings.ts';
+import {
   normalizeProxySettings,
   DEFAULT_PROXY_SETTINGS,
   type ProxySettings,
@@ -25,6 +30,25 @@ export function proxyKeys(settings: ProxySettings) {
     'proxy.address': settings.address,
     'proxy.bypass': settings.bypass,
   };
+}
+
+/** Validate one plugin setting into a flat settings.json patch. */
+export function pluginSettingPatch(
+  key: unknown,
+  value: unknown,
+): Record<string, PluginSettingValue> {
+  if (!isPluginSettingKey(key)) throw new Error('无效的插件设置项');
+  if (
+    typeof value !== 'string' &&
+    typeof value !== 'number' &&
+    typeof value !== 'boolean'
+  )
+    throw new Error('插件设置只支持字符串、数字或布尔值');
+  if (typeof value === 'number' && !Number.isFinite(value))
+    throw new Error('插件设置数值必须是有限数字');
+  if (typeof value === 'string' && value.length > MAX_PLUGIN_SETTING_TEXT)
+    throw new Error(`插件设置文本不能超过 ${MAX_PLUGIN_SETTING_TEXT} 个字符`);
+  return { [key]: value };
 }
 
 export function createSettingsFile(directory: string) {
@@ -105,5 +129,10 @@ export function createSettingsFile(directory: string) {
     const { data } = await read();
     return validateAppearance({ ...appearanceDefaults, ...data });
   }
-  return { readAppearance, readProxy, write };
+  async function readDevPlugin() {
+    const { data } = await read();
+    const value = data['plugins.devDirectory'];
+    return typeof value === 'string' ? value : '';
+  }
+  return { readAppearance, readProxy, readDevPlugin, write };
 }

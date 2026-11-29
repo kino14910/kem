@@ -12,7 +12,7 @@ import {
 } from '../shared/protocol.ts';
 import { createCatalog } from './market-catalog.ts';
 import { createMarketRoutes } from './market-routes.ts';
-import { bootHost } from './runtime.ts';
+import { bootHost, type HostOptions } from './runtime.ts';
 
 interface Peer {
   send(frame: string): void;
@@ -34,9 +34,10 @@ export async function startGateway(
   origin: string,
   profileFile?: string,
   bundled?: Record<string, BundledPlugin>,
+  options?: HostOptions,
 ) {
   const catalog = createCatalog(profileFile);
-  const runtime = await bootHost(profileFile, bundled);
+  const runtime = await bootHost(profileFile, bundled, options);
   const grants = clientGrants();
   const market = createMarketRoutes(catalog, runtime, grants.issue);
   const token = randomBytes(32).toString('hex');
@@ -238,6 +239,7 @@ export async function startGateway(
     let closing: Promise<void> | undefined;
     return {
       connection: { endpoint: `http://127.0.0.1:${address.port}`, token },
+      refreshPluginSettings: () => runtime.refreshPluginSettings(),
       close: () => (closing ??= shutdown()),
     };
   } catch (error) {

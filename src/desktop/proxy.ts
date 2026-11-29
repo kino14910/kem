@@ -1,5 +1,9 @@
 import type { Session } from 'electron';
-import { createSettingsFile, proxyKeys } from './settings-file.ts';
+import {
+  createSettingsFile,
+  pluginSettingPatch,
+  proxyKeys,
+} from './settings-file.ts';
 import { validateAppearance } from '../shared/appearance.ts';
 import {
   DEFAULT_PROXY_SETTINGS,
@@ -51,6 +55,19 @@ export function createProxyService(
         return next;
       }),
     get: () => enqueue(snapshot),
+    getDevPlugin: () =>
+      enqueue(async () => ({ directory: await file.readDevPlugin() })),
+    setDevPlugin: (directory: string) =>
+      enqueue(async () => {
+        await file.write(
+          { 'plugins.devDirectory': directory || undefined },
+          current,
+        );
+        return { directory };
+      }),
+    /** Persist one plugin setting; leftover keys from removed plugins are kept. */
+    setPluginSetting: (key: unknown, value: unknown) =>
+      enqueue(() => file.write(pluginSettingPatch(key, value), current)),
     set: (value: unknown) =>
       enqueue(async () => {
         const next = normalizeProxySettings(value);

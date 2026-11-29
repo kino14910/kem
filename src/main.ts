@@ -13,6 +13,8 @@ import { pathToFileURL } from 'node:url';
 import { createProxyService } from './desktop/proxy';
 import started from 'electron-squirrel-startup';
 import type { Connection } from './shared/protocol';
+import type { DevPluginSettings } from './shared/desktop';
+import { readDevPlugin } from './host/dev-plugin';
 import { createContributions } from './desktop/contributions';
 
 const contributions = createContributions();
@@ -28,7 +30,25 @@ let connection: Connection | undefined;
 let quitting = false;
 let restarting = false;
 let reloading: Promise<void> | undefined;
+let settingsService: ReturnType<typeof createProxyService> | undefined;
 const dumpConfig = process.argv.includes('--dump-config');
+
+function devPluginState(directory: string): DevPluginSettings {
+  const environment = process.env.KEM_DEV_PLUGIN?.trim() || undefined;
+  const effective = directory || environment;
+  return {
+    directory,
+    ...(environment && { environment }),
+    ...(effective && { effective }),
+  };
+}
+
+/** Main is the only settings.json writer; tell the running Host to re-read. */
+async function savePluginSetting(key: unknown, value: unknown) {
+  if (!settingsService) throw new Error('设置服务不可用');
+  await settingsService.setPluginSetting(key, value);
+  if (child?.connected) child.send({ type: 'plugin-settings' });
+}
 
 async function createWindow() {
   const win = new BrowserWindow({
@@ -82,7 +102,7 @@ async function createWindow() {
   await win.loadURL(page);
 }
 
-function hostEnv(): NodeJS.ProcessEnv {
+async function hostEnv(): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
   if (app.isPackaged) {
     env.KEM_NPM_CLI = path.join(
@@ -94,10 +114,19 @@ function hostEnv(): NodeJS.ProcessEnv {
   } else {
     delete env.KEM_NPM_CLI;
   }
+  let devDirectory = process.env.KEM_DEV_PLUGIN?.trim();
+  try {
+    const saved = await settingsService?.getDevPlugin();
+    devDirectory = saved?.directory || devDirectory;
+  } catch (error) {
+    console.warn('Could not read the dev plugin setting', error);
+  }
+  if (devDirectory) env.KEM_DEV_PLUGIN = devDirectory;
+  else delete env.KEM_DEV_PLUGIN;
   return env;
 }
 
-function spawnHost(extra: string[] = []) {
+async function spawnHost(extra: string[] = []) {
   return fork(
     path.join(__dirname, 'host.mjs'),
     [
@@ -108,14 +137,26 @@ function spawnHost(extra: string[] = []) {
     {
       execPath: process.execPath,
       execArgv: [],
-      env: hostEnv(),
+      env: await hostEnv(),
     },
   );
 }
 
-function startHost() {
+async function startHost() {
+  const proc = (child = await spawnHost());
+  proc.on('message', (message) => {
+    if (
+      typeof message !== 'object' ||
+      message === null ||
+      (message as { type?: unknown }).type !== 'plugin-setting'
+    )
+      return;
+    const { key, value } = message as { key?: unknown; value?: unknown };
+    void savePluginSetting(key, value).catch((error) =>
+      console.warn('无法保存插件设置', error),
+    );
+  });
   return new Promise<Connection>((resolve, reject) => {
-    const proc = (child = spawnHost());
     const timeout = setTimeout(() => {
       reject(new Error('Host startup timed out'));
       proc.kill();
@@ -236,9 +277,9 @@ function reloadHost() {
   return reloading;
 }
 
-function dumpHost() {
+async function dumpHost() {
+  const proc = await spawnHost(['--dump-config']);
   return new Promise<unknown>((resolve, reject) => {
-    const proc = spawnHost(['--dump-config']);
     let settled = false;
     let timeout: NodeJS.Timeout | undefined;
     const finish = (callback: () => void) => {
@@ -337,6 +378,7 @@ else {
         session.defaultSession,
         app.getPath('userData'),
       );
+      settingsService = proxy;
       await proxy.initialize();
       ipcMain.handle('kem:proxy:get', (event) => {
         checkSender(event);
@@ -353,6 +395,35 @@ else {
       ipcMain.handle('kem:appearance:set', (event, value: unknown) => {
         checkSender(event);
         return proxy.setAppearance(value);
+      });
+      ipcMain.handle(
+        'kem:plugin-setting:set',
+        (event, key: unknown, value: unknown) => {
+          checkSender(event);
+          return savePluginSetting(key, value);
+        },
+      );
+      ipcMain.handle('kem:dev-plugin:get', async (event) => {
+        checkSender(event);
+        return devPluginState((await proxy.getDevPlugin()).directory);
+      });
+      ipcMain.handle('kem:dev-plugin:set', async (event, value: unknown) => {
+        checkSender(event);
+        if (typeof value !== 'string' || value.length > 1024)
+          throw new Error('无效的插件目录');
+        const directory = value.trim();
+        if (directory) {
+          try {
+            await readDevPlugin(directory);
+          } catch (error) {
+            throw new Error(
+              '无法读取插件目录：' +
+                (error instanceof Error ? error.message : String(error)),
+            );
+          }
+        }
+        const saved = await proxy.setDevPlugin(directory);
+        return devPluginState(saved.directory);
       });
       connection = await startHost();
       if (!quitting) await createWindow();

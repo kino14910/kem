@@ -1,4 +1,5 @@
 import type { Plugin } from '@deepseek-ai/cordis';
+import type { PluginConfiguration } from '../shared/plugin-settings.ts';
 
 /** Source-bundled plugin contract. The directory name is its persistent ID. */
 export interface BundledPlugin {
@@ -9,6 +10,8 @@ export interface BundledPlugin {
   /** Built-in composition bundle; defaults to `kem`. */
   bundle?: string;
   defaultEnabled?: boolean;
+  /** Settings rendered by the Settings page and stored in settings.json. */
+  configuration?: PluginConfiguration;
   /** Declares the bundled client.ts and any prerequisite client entry IDs. */
   client?: { requires?: string[] };
   host?: Plugin;
