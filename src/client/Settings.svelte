@@ -13,11 +13,18 @@
     maxFontSize,
     type Appearance,
   } from '../shared/appearance';
+  import type { RuntimeSnapshot } from '../shared/protocol';
   import { applyAppearance, resolveTheme, themes } from './appearance';
+  import DevPluginSettings from './DevPluginSettings.svelte';
+  import PluginSettings from './PluginSettings.svelte';
   import ProxySettings from './ProxySettings.svelte';
+  import WorkbenchSelect from './WorkbenchSelect.svelte';
   import WorkbenchSwitch from './WorkbenchSwitch.svelte';
 
+  let { snapshot = null }: { snapshot?: RuntimeSnapshot | null } = $props();
+
   const maxFontFamilyLength = 200;
+  const themeItems = themes.map((name) => ({ value: name, label: name }));
   let appearance = $state.raw<Appearance>();
   let fontFamily = $state('');
   let appearanceError = $state('');
@@ -85,17 +92,17 @@
 <section class="panel preferences" aria-labelledby="appearance-title">
   <h2 id="appearance-title">界面外观</h2>
   <fieldset class="mt-4" disabled={!appearance}>
-    <label for="ui-theme">主题</label>
-    <select
-      id="ui-theme"
-      class="select"
-      value={appearance?.['workbench.colorTheme'] ??
-        appearanceDefaults['workbench.colorTheme']}
-      onchange={({ currentTarget }) =>
-        updateAppearance('workbench.colorTheme', currentTarget.value)}
-    >
-      {#each themes as name (name)}<option value={name}>{name}</option>{/each}
-    </select>
+    <div class="field-row">
+      <span id="ui-theme-label">主题</span>
+      <WorkbenchSelect
+        labelId="ui-theme-label"
+        items={themeItems}
+        value={appearance?.['workbench.colorTheme'] ??
+          appearanceDefaults['workbench.colorTheme']}
+        disabled={!appearance}
+        onValueChange={(theme) => updateAppearance('workbench.colorTheme', theme)}
+      />
+    </div>
     <WorkbenchSwitch
       label="深色模式"
       showLabel
@@ -121,10 +128,11 @@
       onCheckedChange={(checked) => updateAppearance('workbench.compactMode', checked)}
     />
     <small>收窄导航栏，仅显示图标。</small>
-    <label for="ui-font-size">界面字号（px）</label>
+    <span id="ui-font-size-label">界面字号（px）</span>
     <input
       id="ui-font-size"
       class="input"
+      aria-labelledby="ui-font-size-label"
       type="number"
       min={minFontSize}
       max={maxFontSize}
@@ -139,10 +147,11 @@
         }
       }}
     />
-    <label for="ui-font-family">界面字体</label>
+    <span id="ui-font-family-label">界面字体</span>
     <input
       id="ui-font-family"
       class="input"
+      aria-labelledby="ui-font-family-label"
       placeholder="应用默认字体"
       maxlength={maxFontFamilyLength}
       value={fontFamily}
@@ -163,3 +172,5 @@
   {/if}
 </section>
 <ProxySettings />
+<PluginSettings plugins={snapshot?.plugins ?? []} />
+<DevPluginSettings />

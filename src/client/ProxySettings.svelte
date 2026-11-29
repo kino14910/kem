@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { normalizeProxySettings, type ProxyModeDto, type ProxySettings } from '../shared/proxy-settings';
+  import WorkbenchSelect from './WorkbenchSelect.svelte';
+
+  const modeItems: { value: ProxyModeDto; label: string }[] = [
+    { value: 'system', label: '跟随系统' },
+    { value: 'direct', label: '直接连接' },
+    { value: 'manual', label: '手动代理' },
+  ];
 
   let mode = $state<ProxyModeDto>('system');
   let address = $state('');
@@ -67,22 +74,26 @@
 <section class="panel preferences" aria-labelledby="proxy-title">
   <h2 id="proxy-title">网络代理</h2>
   <fieldset class="mt-4" disabled={!ready}>
-    <label for="proxy-mode">代理模式</label>
-    <select id="proxy-mode" class="select" value={mode} onchange={event => {
-      mode = event.currentTarget.value as ProxyModeDto;
-      changed();
-    }}>
-      <option value="system">跟随系统</option>
-      <option value="direct">直接连接</option>
-      <option value="manual">手动代理</option>
-    </select>
+    <div class="field-row">
+      <span id="proxy-mode-label">代理模式</span>
+      <WorkbenchSelect
+        labelId="proxy-mode-label"
+        items={modeItems}
+        value={mode}
+        disabled={!ready}
+        onValueChange={(next) => {
+          mode = next as ProxyModeDto;
+          changed();
+        }}
+      />
+    </div>
     {#if mode === 'manual'}
-      <label for="proxy-address">代理地址</label>
-      <input id="proxy-address" class="input" value={address} placeholder="http://127.0.0.1:7890" maxlength="512"
+      <span id="proxy-address-label">代理地址</span>
+      <input id="proxy-address" class="input" aria-labelledby="proxy-address-label" value={address} placeholder="http://127.0.0.1:7890" maxlength="512"
         oninput={event => { address = event.currentTarget.value; changed(true); }} onblur={flush} />
       <small>支持 host:port、HTTP 和 HTTPS。省略端口时使用 80 或 443。</small>
-      <label for="proxy-bypass">绕过代理的地址（可选）</label>
-      <input id="proxy-bypass" class="input" value={bypass} placeholder="localhost,127.0.0.1" maxlength="512"
+      <span id="proxy-bypass-label">绕过代理的地址（可选）</span>
+      <input id="proxy-bypass" class="input" aria-labelledby="proxy-bypass-label" value={bypass} placeholder="localhost,127.0.0.1" maxlength="512"
         oninput={event => { bypass = event.currentTarget.value; changed(true); }} onblur={flush} />
     {/if}
   </fieldset>
