@@ -41,21 +41,13 @@ body {
   user-select: none;
   app-region: drag;
 }
-main {
-  width: 100%;
-  margin: 0;
-  padding: 1rem 1.25rem;
-}
 .heading,
-.panel-title,
-.plugin,
 dl > div {
   display: flex;
   align-items: center;
   gap: 1rem;
 }
 .heading,
-.panel-title,
 dl > div {
   justify-content: space-between;
 }
@@ -65,11 +57,6 @@ dl > div {
 h1 {
   font-size: clamp(2rem, 4vw, 3rem);
   font-weight: 650;
-}
-.eyebrow {
-  font: 600 0.72rem/2 monospace;
-  letter-spacing: 0.13em;
-  color: var(--accent);
 }
 .panel {
   background: var(--panel-bg);
@@ -82,31 +69,17 @@ h2 {
   font-size: 1.12rem;
   font-weight: 650;
 }
-.panel-title span,
-dt,
-.plugin p {
+dt {
   color: var(--muted);
   font-size: 0.85rem;
 }
-.plugin,
 dl > div {
   padding-top: 1rem;
   margin-top: 1rem;
   border-top: 1px solid var(--line);
 }
-.plugin > div {
-  flex: 1;
-}
-.plugin b,
 dd {
   font-family: 'IBM Plex Mono', monospace;
-}
-.status {
-  color: var(--muted);
-  font-size: 0.8rem;
-}
-.status[data-active='true'] {
-  color: var(--accent);
 }
 button:focus-visible {
   outline: 3px solid var(--accent);
@@ -121,84 +94,26 @@ button:focus-visible {
   grid-template-rows: auto minmax(0, 1fr);
   height: 100dvh;
 }
-.workspace {
-  display: grid;
-  grid-template-columns: var(--rail-width, 5.2rem) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-.workspace main {
-  overflow: auto;
-}
-.plugin-surfaces {
-  grid-column: 2;
-  min-height: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.5rem 1rem;
-  border-top: 1px solid var(--line);
-  background: var(--panel-bg);
-}
-/* The rail keeps its border through the surface row instead of ending above it. */
-.nav-rail {
-  grid-row: 1 / -1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.65rem 0.35rem;
-  border-right: 1px solid var(--line);
-  background: var(--panel-bg);
-}
-.rail-items {
-  display: grid;
-  align-content: start;
-  gap: 0.3rem;
-  overflow-y: auto;
-}
-.rail-item {
-  display: grid;
-  justify-items: center;
-  min-width: 0;
-  gap: 0.2rem;
-  width: 100%;
-  border-radius: 0.65rem;
-  padding: 0.45rem 0.2rem;
-  font-size: 0.73rem;
-  cursor: pointer;
-}
-.rail-item:hover {
-  background: light-dark(var(--color-surface-100), var(--color-surface-800));
-}
-.rail-item[aria-current='page'] {
-  background: light-dark(var(--color-primary-100), var(--color-primary-900));
-  color: light-dark(var(--color-primary-900), var(--color-primary-100));
-  font-weight: 650;
-}
-.rail-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 1.8rem;
-}
-.rail-icon > svg {
-  width: 1.375rem;
-  height: 1.375rem;
-}
-.rail-label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rail-footer {
-  margin-top: auto;
-}
 .preferences form,
 .preferences fieldset {
   display: grid;
   gap: 0.65rem;
+}
+.preferences .field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+.preferences .field-row .workbench-select {
+  width: 11rem;
+  max-width: 60%;
+  flex: none;
+}
+.preferences .field-row .input {
+  width: 11rem;
+  max-width: 60%;
+  flex: none;
 }
 .preferences form {
   margin-top: 1rem;
@@ -208,14 +123,4 @@ button:focus-visible {
 }
 .preferences small {
   color: var(--muted);
-}
-
-:root[data-compact='true'] {
-  --rail-width: 3rem;
-}
-:root[data-compact='true'] .rail-label {
-  display: none;
-}
-:root[data-compact='true'] .rail-item {
-  padding: 0.35rem 0;
 }

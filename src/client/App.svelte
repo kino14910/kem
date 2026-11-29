@@ -129,7 +129,7 @@
 </script>
 <svelte:window onfocus={() => void refresh(load)} />
 <TitleBar />
-<div class="workspace">
+<div class="workspace in-data-[compact=true]:[--rail-width:3rem]">
 <NavRail {rail} />
 <main>
   {#if Page}<Page {snapshot} />{:else}
@@ -172,3 +172,67 @@
   </footer>
 {/if}
 </div>
+
+<style>
+  main {
+    width: 100%;
+    margin: 0;
+    padding: 1rem 1.25rem;
+  }
+  .workspace {
+    display: grid;
+    grid-template-columns: var(--rail-width, 5.2rem) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .workspace main {
+    overflow: auto;
+  }
+  .plugin-surfaces {
+    grid-column: 1 / -1;
+    min-height: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 1rem;
+    border-top: 1px solid var(--line);
+    background: var(--panel-bg);
+  }
+  .eyebrow {
+    font: 600 0.72rem/2 monospace;
+    letter-spacing: 0.13em;
+    color: var(--accent);
+  }
+  .panel-title,
+  .plugin {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+  .panel-title {
+    justify-content: space-between;
+  }
+  .panel-title span,
+  .plugin p {
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+  .plugin {
+    padding-top: 1rem;
+    margin-top: 1rem;
+    border-top: 1px solid var(--line);
+  }
+  .plugin > div {
+    flex: 1;
+  }
+  .plugin b {
+    font-family: 'IBM Plex Mono', monospace;
+  }
+  .status {
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+  .status[data-active='true'] {
+    color: var(--accent);
+  }
+</style>
