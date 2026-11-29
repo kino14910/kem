@@ -4,6 +4,8 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type { ClientInfo } from '../shared/protocol.ts';
+import { parsePluginMetadata } from '../shared/plugin-metadata.ts';
+import type { PluginMetadata } from '../shared/plugin-metadata.ts';
 import { parsePluginConfiguration } from '../shared/plugin-settings.ts';
 import type { PluginConfiguration } from '../shared/plugin-settings.ts';
 import {
@@ -32,6 +34,7 @@ export interface DevPlugin {
   directory: string;
   /** Host module as a file URL; resolves without npm installation. */
   entryName: string;
+  plugin: PluginMetadata;
   configuration?: PluginConfiguration;
   clientDeclaration?: DevClientDeclaration;
   client?: { artifact: ClientArtifact; info: ClientInfo };
@@ -101,6 +104,10 @@ export async function readDevPlugin(input: string): Promise<DevPlugin> {
   const hostFile = await checkedFile(directory, join(directory, ...parts));
 
   const clientDeclaration = parseClientArtifact(kem.client);
+  const plugin = parsePluginMetadata(
+    { category: kem.category, tags: kem.tags },
+    kem.id,
+  );
   const configuration =
     kem.configuration === undefined
       ? undefined
@@ -115,6 +122,7 @@ export async function readDevPlugin(input: string): Promise<DevPlugin> {
     version,
     directory,
     entryName: pathToFileURL(hostFile).href,
+    plugin,
     ...(configuration && { configuration }),
     ...(clientDeclaration && { clientDeclaration }),
     ...(clientDeclaration &&

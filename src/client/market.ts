@@ -1,4 +1,5 @@
 import type { RuntimeSnapshot } from '../shared/protocol.ts';
+import type { PluginSearchIssue } from '../shared/plugin-search.ts';
 import {
   normalizeMarketSource,
   type MarketItem,
@@ -27,9 +28,11 @@ export function resolveMarketAddress(input: string): string {
 type Sources = { sources: string[] };
 export type MarketInstall = MarketTarget & { source: string };
 export type MarketInstallation = { installed: Record<string, string> };
+export type MarketUpdates = { updates: Record<string, string> };
 export type MarketResults = MarketInstallation & {
   items: MarketItem[];
   total: number;
+  issues?: PluginSearchIssue[];
 };
 
 type GatewayRequest = <T>(
@@ -52,6 +55,7 @@ export function createMarketClient(request: GatewayRequest) {
         page,
         refresh,
       }),
+    updates: () => request<MarketUpdates>('/api/market/updates', 'POST', {}),
     installLocal: (file: File) =>
       request<RuntimeSnapshot>('/api/market/local', 'POST', file),
     uninstall: (id: string, version: string) =>

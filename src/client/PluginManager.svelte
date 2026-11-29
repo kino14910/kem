@@ -10,11 +10,22 @@
   import X from '@lucide/svelte/icons/x';
   import MarketInstallDialog from './MarketInstallDialog.svelte';
   import MarketSources from './MarketSources.svelte';
+  import PluginSearchInput from './PluginSearchInput.svelte';
   import { MarketBrowser } from './market-browser.svelte';
   import type { MarketClient } from './market';
   import type { MarketItem } from '../shared/market-index';
   import type { PluginInfo } from '../shared/protocol';
-  import { description, metadataRows, stateLabel } from './plugin-display';
+  import {
+    createPluginMatcher,
+    parsePluginQuery,
+    pluginSearchDocument,
+  } from '../shared/plugin-search';
+  import {
+    categoryLabel,
+    description,
+    metadataRows,
+    stateLabel,
+  } from './plugin-display';
 
   let { plugins, busy, market, onInstall, onInstallLocal, onToggle, onToggleAll, onUninstall }: {
     plugins: PluginInfo[];
@@ -36,18 +47,40 @@
   let tab = $state('installed');
   let query = $state('');
   let selectedId = $state<string>();
-  let needle = $derived(query.trim().toLowerCase());
-  let results = $derived(plugins.filter(plugin =>
-    `${plugin.id} ${plugin.entry} ${description(plugin)}`.toLowerCase().includes(needle)
-  ));
+  let parsedQuery = $derived(parsePluginQuery(query));
+  let hasQuery = $derived(query.trim().length > 0);
+
+  const browser = new MarketBrowser(() => market);
+  let results = $derived.by(() => {
+    const matches = createPluginMatcher(parsedQuery.query);
+    return plugins.filter((plugin) =>
+      matches(
+        pluginSearchDocument(plugin, {
+          updates: browser.updateAvailable(plugin.id),
+        }),
+      ),
+    );
+  });
   let selected = $derived(results.find(plugin => plugin.id === selectedId) ?? results[0]);
   let enabledCount = $derived(plugins.filter(plugin => plugin.enabled).length);
   let sourcesOpen = $state(false);
 
-  const browser = new MarketBrowser(() => market);
   let marketSelectedId = $state<string>();
   let selectedMarket = $derived(browser.results?.items.find(item => item.id === marketSelectedId) ?? browser.results?.items[0]);
   let confirmation = $state.raw<MarketItem>();
+
+  let installedStamp = $derived(
+    plugins
+      .filter((plugin) => plugin.managed && plugin.metadata)
+      .map((plugin) => `${plugin.id}@${plugin.metadata?.version ?? ''}`)
+      .sort()
+      .join('|'),
+  );
+
+  $effect(() => {
+    if (!installedStamp) return;
+    untrack(() => void browser.loadUpdates());
+  });
 
   $effect(() => {
     if (tab === 'discover' && !browser.sources && !browser.pending && !browser.sourceError) {
@@ -156,7 +189,13 @@
           </footer>
         </dialog>
       {/if}
-      <input class="input search" type="search" aria-label="搜索插件" placeholder="Search installed and marketplace plugins" bind:value={query} />
+      <PluginSearchInput
+        bind:value={query}
+        activeFilters={parsedQuery.filters}
+        issues={parsedQuery.issues}
+        updatesError={browser.updatesError}
+        onRefresh={() => void browser.loadUpdates()}
+      />
       <Tabs.List class="grid grid-cols-2" aria-label="插件管理">
         <Tabs.Trigger class="btn-xs gap-1 px-1.5 data-selected:preset-tonal-brand" value="installed">
           INSTALLED <span>{results.length}</span>
@@ -175,15 +214,15 @@
                   <strong>{plugin.id}</strong>
                   <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError}>{stateLabel(plugin)}</span>
                 </span>
-                <span class="card-source">{sourceLabel(plugin)}</span>
+                <span class="card-source">{sourceLabel(plugin)} · {categoryLabel(plugin.metadata?.category ?? 'other')}</span>
                 <span class="card-desc">{description(plugin)}</span>
               </button>
             {/each}
           </div>
           {#if !results.length}
-            <p class="empty" role="status">{plugins.length ? 'No plugins match your search.' : 'No plugins installed.'}</p>
-            <button class="link" type="button" onclick={() => tab = 'discover'}>Install from marketplace…</button>
-            {#if needle}<button class="link" type="button" onclick={() => query = ''}>清除搜索</button>{/if}
+            <p class="empty" role="status">{plugins.length ? '没有匹配的插件。' : '没有已安装的插件。'}</p>
+            <button class="link" type="button" onclick={() => tab = 'discover'}>从插件市场安装…</button>
+            {#if hasQuery}<button class="link" type="button" onclick={() => query = ''}>清除搜索</button>{/if}
           {/if}
         </div>
       </Tabs.Content>
@@ -222,7 +261,7 @@
                     <strong>{item.title}</strong>
                     <span class="badge" data-active={!!installed}>{installed ? `已安装 ${installed}` : compatible ? '未安装' : '不兼容'}</span>
                   </span>
-                  <span class="card-source">{item.name}</span>
+                  <span class="card-source">{categoryLabel(item.category)} · {item.name}</span>
                   <span class="card-desc">{item.description || '暂无描述'}</span>
                 </button>
               {/each}
@@ -261,8 +300,14 @@
               {/each}
             </dl>
             <section class="detail-section">
-              <h4>TAGS</h4>
-              <ul class="chips"><li class="chip">{plugin.source}</li><li class="chip">{plugin.state}</li><li class="chip">{plugin.enabled ? 'enabled' : 'disabled'}</li></ul>
+              <h4>分类</h4>
+              <ul class="chips"><li class="chip">{categoryLabel(plugin.metadata?.category ?? 'other')}</li></ul>
+              {#if plugin.metadata?.tags?.length}
+                <h4 class="detail-subtitle">标签</h4>
+                <ul class="chips">
+                  {#each plugin.metadata.tags as tag (tag)}<li class="chip">{tag}</li>{/each}
+                </ul>
+              {/if}
             </section>
             <footer class="detail-actions">
               <button
@@ -309,15 +354,18 @@
               <dt>{row.label}</dt><dd>{row.value}</dd>
             {/each}
             <dt>npm 包</dt><dd>{release.name}@{release.version}</dd>
+            <dt>API 版本</dt><dd>{release.apiVersion}</dd>
             <dt>索引源</dt><dd>{browser.source}</dd>
           </dl>
           <section class="detail-section">
-            <h4>TAGS</h4>
-            <ul class="chips">
-              <li class="chip">API {release.apiVersion}</li>
-              <li class="chip">{item.versions.length} 个版本</li>
-              <li class="chip">{URL.parse(browser.source)?.host ?? browser.source}</li>
-            </ul>
+            <h4>分类</h4>
+            <ul class="chips"><li class="chip">{categoryLabel(item.category)}</li></ul>
+            {#if item.tags?.length}
+              <h4 class="detail-subtitle">标签</h4>
+              <ul class="chips">
+                {#each item.tags as tag (tag)}<li class="chip">{tag}</li>{/each}
+              </ul>
+            {/if}
           </section>
           {#if !compatible}<p class="empty">没有兼容 API 1 的版本</p>{/if}
           {#if browser.notice}<p class="success" role="status">{browser.notice}</p>{/if}
@@ -380,7 +428,7 @@
   :global(.plugin-menu [role='separator']) { height: 1px; margin: .3rem 0; border: 0; background: var(--line); }
   .icon-button { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: .5rem; color: var(--muted); cursor: pointer; }
   .icon-button:hover { background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--accent); }
-  .search { width: 100%; }
+  .detail-subtitle { margin-top: .85rem; }
   .market-toolbar { display: flex; align-items: center; gap: .4rem; }
   .market-source { flex: 1; min-width: 0; width: auto; font-size: .78rem; }
   .cards { display: flex; flex-direction: column; gap: .5rem; }

@@ -13,6 +13,9 @@ export class MarketBrowser {
   page = $state(1);
   query = $state('');
   pending = $state<'sources' | 'search'>();
+  updates = $state.raw<Record<string, string>>({});
+  updatesPending = $state(false);
+  updatesError = $state('');
   sourceError = $state('');
   searchError = $state('');
   notice = $state('');
@@ -47,7 +50,25 @@ export class MarketBrowser {
   adoptSources(next: string[]) {
     this.sources = next;
     this.sourceError = '';
+    void this.loadUpdates();
     if (!next.includes(this.source)) void this.selectSource(next[0] ?? '');
+  }
+
+  async loadUpdates() {
+    if (this.updatesPending) return;
+    this.updatesPending = true;
+    this.updatesError = '';
+    try {
+      this.updates = (await this.#market().updates()).updates;
+    } catch (cause) {
+      this.updatesError = message(cause);
+    } finally {
+      this.updatesPending = false;
+    }
+  }
+
+  updateAvailable(id: string) {
+    return Object.hasOwn(this.updates, id);
   }
 
   async selectSource(address: string) {

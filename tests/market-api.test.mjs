@@ -203,7 +203,7 @@ test('market endpoints reject malformed and oversized JSON', async () => {
   });
 });
 
-async function mockNpm(t, directory) {
+async function mockNpm(t, directory, pluginMetadata = {}) {
   const cli = join(directory, 'fixture-npm.mjs');
   const callsFile = join(directory, 'fixture-npm-calls');
   const dependencyUrlFile = join(directory, 'fixture-dependency-url');
@@ -215,6 +215,7 @@ async function mockNpm(t, directory) {
     import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 
     const { id, name, version, registry, apiVersion } = ${JSON.stringify(target)};
+    const pluginMetadata = ${JSON.stringify(pluginMetadata)};
     const [command, ...flags] = process.argv.slice(2);
     await appendFile(${JSON.stringify(callsFile)}, command + '\n');
     assert.ok(flags.includes('--registry=' + registry));
@@ -257,7 +258,7 @@ async function mockNpm(t, directory) {
       await mkdir(packageDir, { recursive: true });
       await writeFile(packageDir + '/package.json', JSON.stringify({
         name, version, author: { name: 'Package author' }, dependencies: packageDependencies,
-        kem: { id, apiVersion, host: './host.mjs' },
+        kem: { id, apiVersion, host: './host.mjs', ...pluginMetadata },
       }));
       await writeFile(packageDir + '/host.mjs', 'export default function () {}');
       await mkdir(dependencyDir, { recursive: true });
@@ -283,13 +284,18 @@ async function mockNpm(t, directory) {
 
 test('market search and installation use the catalog confirmation and supported API version', async (t) => {
   const { directory, profileFile } = await testProfile(t);
-  const npm = await mockNpm(t, directory);
+  const npm = await mockNpm(t, directory, {
+    category: 'media',
+    tags: ['sample', 'music'],
+  });
   const incompatible = { ...target, version: '2.0.0', apiVersion: 2 };
   const item = {
     id: target.id,
     name: target.name,
     title: 'Sample Plugin',
     description: 'Search fixture',
+    category: 'media',
+    tags: ['sample', 'music'],
     versions: [
       {
         ...target,
@@ -300,6 +306,7 @@ test('market search and installation use the catalog confirmation and supported 
           updatedAt: '2026-06-01T02:03:04.000Z',
         },
       },
+      { ...target, version: '1.1.0' },
       incompatible,
     ],
   };
@@ -325,6 +332,8 @@ test('market search and installation use the catalog confirmation and supported 
     const { plugins } = await response.json();
     assert.deepEqual(plugins.find(({ id }) => id === target.id).metadata, {
       ...catalogMetadata,
+      category: 'media',
+      tags: ['sample', 'music'],
       author: 'Package author',
       version: target.version,
       unpackedSize: await installedBytes(await installedDirectory(profileFile)),
@@ -338,6 +347,15 @@ test('market search and installation use the catalog confirmation and supported 
     const search = { source, query: 'Sample', page: 1, refresh: false };
     const results = { items: [item], total: 1, installed: {} };
     await expectJson(await post('search', search), results);
+    await expectJson(
+      await post('search', { ...search, query: '@category:"media" Sample' }),
+      results,
+    );
+    await expectJson(
+      await post('search', { ...search, query: '@category:"development"' }),
+      { items: [], total: 0, installed: {} },
+    );
+    await expectJson(await post('updates', {}), { updates: {} });
     await expectJson(await post('search', { ...search, page: 2 }), {
       ...results,
       items: [],
@@ -394,6 +412,17 @@ test('market search and installation use the catalog confirmation and supported 
     );
     assert.deepEqual(await npm.calls(), ['install', 'install', 'ci']);
     await expectJson(await post('search', search), { ...results, installed });
+    await expectJson(await post('updates', {}), {
+      updates: { [target.id]: '1.1.0' },
+    });
+    await expectJson(
+      await post('search', { ...search, query: '@updates' }),
+      { ...results, installed },
+    );
+    await expectJson(
+      await post('search', { ...search, query: '@installed Sample' }),
+      { ...results, installed },
+    );
 
     await checkMetadata({ endpoint, headers });
 

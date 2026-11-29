@@ -123,19 +123,25 @@ export function createMarketRoutes(
 
           failure = 'Could not search market source';
           failureStatus = 502;
-          const { items, total } = await catalog.search(
+          const installed = runtime.marketInstalled();
+          const snapshot = await runtime.stableSnapshot();
+          const enabled = new Map(
+            snapshot.plugins.map((plugin) => [plugin.id, plugin.enabled]),
+          );
+          const result = await catalog.search(
             source,
             query,
             page,
             refresh,
+            { installed, enabled: (id) => enabled.get(id) },
           );
-          failure = 'Could not read installed market plugins';
-          failureStatus = 500;
-          return send(200, {
-            items,
-            total,
-            installed: await runtime.marketInstalled(),
-          });
+          return send(200, { ...result, installed });
+        }
+        case 'POST /api/market/updates': {
+          await readBody(req);
+          failure = 'Could not check market updates';
+          failureStatus = 502;
+          return send(200, await catalog.updates(runtime.marketInstalled()));
         }
         case 'POST /api/client-entry':
         case 'POST /api/market/uninstall': {

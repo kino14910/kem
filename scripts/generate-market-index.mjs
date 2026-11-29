@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util';
 import { fetchMarketJson } from '../src/host/market-catalog.ts';
 import {
   cleanMarketText,
+  compareMarketVersions,
   DEFAULT_MARKET_REGISTRY,
   isMarketId,
   isMarketPackageName,
@@ -29,6 +30,7 @@ import {
   parseReleaseMetadata,
   readNpmAuthor,
 } from '../src/shared/market-index.ts';
+import { parsePluginMetadata } from '../src/shared/plugin-metadata.ts';
 
 const PACKUMENT_MAX_BYTES = 16 * 1024 * 1024;
 const ICON_MAX_BYTES = 256 * 1024;
@@ -57,41 +59,6 @@ function isPackageRelativeHost(host) {
         (part) => /^[a-z0-9._-]+$/i.test(part) && part !== '.' && part !== '..',
       )
   );
-}
-
-function compare(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function compareNumeric(a, b) {
-  return a.length - b.length || compare(a, b);
-}
-
-function compareVersions(a, b) {
-  const components = (version) => version.split('+', 1)[0].split(/-(.*)/s);
-  const [aCore, aPre] = components(a);
-  const [bCore, bPre] = components(b);
-  const aParts = aCore.split('.');
-  const bParts = bCore.split('.');
-  for (let i = 0; i < 3; i++) {
-    const order = compareNumeric(aParts[i], bParts[i]);
-    if (order) return order;
-  }
-  if (!aPre || !bPre) return compare(!aPre, !bPre) || compare(a, b);
-  const aIds = aPre.split('.');
-  const bIds = bPre.split('.');
-  for (let i = 0; i < Math.min(aIds.length, bIds.length); i++) {
-    const aId = aIds[i];
-    const bId = bIds[i];
-    const aNumeric = /^\d+$/.test(aId);
-    const bNumeric = /^\d+$/.test(bId);
-    const order =
-      aNumeric && bNumeric
-        ? compareNumeric(aId, bId)
-        : compare(bNumeric, aNumeric) || compare(aId, bId);
-    if (order) return order;
-  }
-  return aIds.length - bIds.length || compare(a, b);
 }
 
 function text(limit, ...candidates) {
@@ -138,7 +105,7 @@ async function buildItem(name, registry) {
         return [];
       return [{ version, release, kem: release.kem }];
     })
-    .sort((a, b) => compareVersions(b.version, a.version));
+    .sort((a, b) => compareMarketVersions(b.version, a.version));
 
   const tags = metadata['dist-tags'];
   const latest =
@@ -154,6 +121,10 @@ async function buildItem(name, registry) {
     throw new Error('No release has a valid kem API v1 host manifest');
 
   const { id } = primary.kem;
+  const plugin = parsePluginMetadata(
+    { category: primary.kem.category, tags: primary.kem.tags },
+    id,
+  );
   const time = isRecord(metadata.time) ? metadata.time : {};
   const versions = releases
     .filter(({ kem }) => kem.id === id)
@@ -193,6 +164,8 @@ async function buildItem(name, registry) {
       primary.release.description,
       publicMetadata.description,
     ),
+    category: plugin.category,
+    ...(plugin.tags ? { tags: plugin.tags } : {}),
     versions,
   };
 }

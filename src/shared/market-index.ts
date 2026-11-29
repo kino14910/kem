@@ -1,3 +1,6 @@
+import { parsePluginMetadata } from './plugin-metadata.ts';
+import type { PluginCategory } from './plugin-metadata.ts';
+
 export interface MarketTarget {
   id: string;
   name: string;
@@ -22,6 +25,8 @@ export interface MarketItem {
   title: string;
   description: string;
   name: string;
+  category: PluginCategory;
+  tags?: string[];
   icon?: string;
   versions: MarketRelease[];
 }
@@ -70,6 +75,72 @@ export function isMarketVersion(value: unknown): value is string {
     typeof value === 'string' &&
     value.length <= 128 &&
     versionPattern.test(value)
+  );
+}
+
+function compareText(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareNumeric(a: string, b: string) {
+  return a.length - b.length || compareText(a, b);
+}
+
+/** Semver precedence for versions already accepted by `isMarketVersion`. */
+export function compareMarketVersions(a: string, b: string): number {
+  if (!isMarketVersion(a) || !isMarketVersion(b))
+    throw new Error('Invalid market version comparison');
+  const components = (version: string) =>
+    version.split('+', 1)[0].split(/-(.*)/s);
+  const [aCore, aPre] = components(a);
+  const [bCore, bPre] = components(b);
+  const aParts = aCore.split('.');
+  const bParts = bCore.split('.');
+  for (let index = 0; index < 3; index++) {
+    const order = compareNumeric(aParts[index], bParts[index]);
+    if (order) return order;
+  }
+  if (!aPre || !bPre) return Number(!aPre) - Number(!bPre);
+  const aIds = aPre.split('.');
+  const bIds = bPre.split('.');
+  for (let index = 0; index < Math.min(aIds.length, bIds.length); index++) {
+    const aId = aIds[index];
+    const bId = bIds[index];
+    const aNumeric = /^\d+$/.test(aId);
+    const bNumeric = /^\d+$/.test(bId);
+    const order =
+      aNumeric && bNumeric
+        ? compareNumeric(aId, bId)
+        : Number(bNumeric) - Number(aNumeric) || compareText(aId, bId);
+    if (order) return order;
+  }
+  return aIds.length - bIds.length;
+}
+
+/** Highest compatible release, independent of index ordering. */
+export function latestCompatibleRelease(
+  item: Pick<MarketItem, 'versions'>,
+  apiVersion = 1,
+): MarketRelease | undefined {
+  let latest: MarketRelease | undefined;
+  for (const release of item.versions) {
+    if (release.apiVersion !== apiVersion) continue;
+    if (!latest || compareMarketVersions(release.version, latest.version) > 0)
+      latest = release;
+  }
+  return latest;
+}
+
+/** True only when a real compatible release is newer than the installed one. */
+export function hasMarketUpdate(
+  installedVersion: string | undefined,
+  item: Pick<MarketItem, 'versions'>,
+  apiVersion = 1,
+): boolean {
+  if (!isMarketVersion(installedVersion)) return false;
+  const latest = latestCompatibleRelease(item, apiVersion);
+  return (
+    !!latest && compareMarketVersions(latest.version, installedVersion) > 0
   );
 }
 
@@ -246,11 +317,17 @@ export function parseMarketIndex(input: unknown): MarketIndex {
           ...(metadata && { metadata }),
         };
       });
+      const plugin = parsePluginMetadata(
+        { category: item.category, tags: item.tags },
+        id,
+      );
       return {
         id,
         title,
         description: cleanMarketText(item.description),
         name,
+        category: plugin.category,
+        ...(plugin.tags ? { tags: plugin.tags } : {}),
         ...(icon === undefined ? {} : { icon }),
         versions,
       };

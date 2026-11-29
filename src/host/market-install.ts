@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { loadClientArtifact, parseClientArtifact } from './client-artifact.ts';
+import { parsePluginMetadata } from '../shared/plugin-metadata.ts';
 import { parsePluginConfiguration } from '../shared/plugin-settings.ts';
 import {
   DEFAULT_MARKET_REGISTRY,
@@ -313,6 +314,10 @@ async function verifyPackage(directory: string, target: MarketTarget) {
     author: readNpmAuthor(manifest.author),
     packageDir,
     privateFiles: [manifestPath, host],
+    plugin: parsePluginMetadata(
+      { category: kem.category, tags: kem.tags },
+      target.id,
+    ),
     client: parseClientArtifact(kem.client),
     configuration:
       kem.configuration === undefined
@@ -348,8 +353,15 @@ export async function marketEntry(root: string, pkg: MarketPackage) {
     join(canonical, pkg.directory),
   );
   await verifyLockfile(directory, pkg);
-  const { name, author, packageDir, privateFiles, client, configuration } =
-    await verifyPackage(directory, pkg);
+  const {
+    name,
+    author,
+    packageDir,
+    privateFiles,
+    plugin,
+    client,
+    configuration,
+  } = await verifyPackage(directory, pkg);
   const artifact =
     client && (await loadClientArtifact(packageDir, client, privateFiles));
   const entry: EntryOptions = { id: pkg.id, name };
@@ -371,6 +383,7 @@ export async function marketEntry(root: string, pkg: MarketPackage) {
       }),
     metadata: {
       ...pkg.metadata,
+      ...plugin,
       version: pkg.version,
       unpackedSize: await installedSize(directory),
       ...(author && { author }),

@@ -52,6 +52,10 @@ import {
   parseReleaseMetadata,
   type MarketRelease,
 } from '../shared/market-index.ts';
+import {
+  parsePluginMetadata,
+  type PluginMetadata,
+} from '../shared/plugin-metadata.ts';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -89,6 +93,7 @@ const states = [
 interface BuiltinLayers {
   plugins: Record<string, Plugin>;
   rows: CompositionRow[];
+  metadata: Map<string, PluginMetadata>;
 }
 
 function builtinLayers(bundled: Record<string, BundledPlugin>): BuiltinLayers {
@@ -96,6 +101,7 @@ function builtinLayers(bundled: Record<string, BundledPlugin>): BuiltinLayers {
     Object.create(null) as Record<string, Plugin>,
     core,
   );
+  const metadata = new Map<string, PluginMetadata>();
   const rows: CompositionRow[] = Object.keys(core).map((id) => ({
     id,
     name: `cordis:${id}`,
@@ -117,6 +123,13 @@ function builtinLayers(bundled: Record<string, BundledPlugin>): BuiltinLayers {
       !/^[a-z][a-z0-9-]*$/.test(manifest.bundle)
     )
       throw new Error(`Invalid bundled plugin bundle: ${id}`);
+    metadata.set(
+      id,
+      parsePluginMetadata(
+        { category: manifest.category, tags: manifest.tags },
+        `bundled plugin ${id}`,
+      ),
+    );
     plugins[id] = manifest.host ?? (() => {});
     rows.push({
       id,
@@ -126,7 +139,7 @@ function builtinLayers(bundled: Record<string, BundledPlugin>): BuiltinLayers {
       disabled: manifest.defaultEnabled === false,
     });
   }
-  return { plugins, rows };
+  return { plugins, rows, metadata };
 }
 
 function marketRowsFrom(
@@ -188,7 +201,8 @@ export async function bootHost(
   const bootId = randomUUID();
   let revision = 1;
   const listeners = new Set<(snapshot: RuntimeSnapshot) => void>();
-  const { plugins: builtins, rows: builtinRows } = builtinLayers(bundled);
+  const { plugins: builtins, rows: builtinRows, metadata: builtinMetadata } =
+    builtinLayers(bundled);
   const configurations = new Map<string, PluginConfiguration>();
   for (const [id, manifest] of Object.entries(bundled)) {
     if (manifest.configuration === undefined) continue;
@@ -230,9 +244,14 @@ export async function bootHost(
   let composition = resolveComposition(builtinRows, marketRows, source);
   assertComposition(composition, source.file);
 
-  const marketMetadata = new Map(
-    managed.map(({ entry, metadata }) => [entry.id, metadata]),
-  );
+  const marketMetadata = new Map<
+    string,
+    NonNullable<PluginInfo['metadata']>
+  >();
+  for (const { entry, metadata } of managed)
+    marketMetadata.set(entry.id, metadata);
+  if (dev)
+    marketMetadata.set(dev.id, { ...dev.plugin, version: dev.version });
   const clients = new Map(
     managed.map(({ entry, client }) => [entry.id, client]),
   );
@@ -277,9 +296,15 @@ export async function bootHost(
         const { id } = entry;
         const row = rows.get(id);
         const manifest = Object.hasOwn(bundled, id) ? bundled[id] : undefined;
-        const metadata = manifest
-          ? { author: manifest.author, version: manifest.version }
-          : marketMetadata.get(id);
+        const pluginMetadata = builtinMetadata.get(id);
+        const metadata =
+          manifest && pluginMetadata
+            ? {
+                author: manifest.author,
+                version: manifest.version,
+                ...pluginMetadata,
+              }
+            : marketMetadata.get(id);
         const client = clients.get(id)?.info;
         const configurationSchema = configurations.get(id);
         const settings = configurationSchema && configuration.valuesFor(id);

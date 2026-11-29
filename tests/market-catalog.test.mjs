@@ -25,6 +25,7 @@ const plugin = (id, extra = {}) => ({
   name: `@test/${id}`,
   title: `Plugin ${id}`,
   description: '',
+  category: 'other',
   versions: [release(id, '1.0.0')],
   ...extra,
 });
@@ -231,8 +232,101 @@ test('search paginates matching entries and resolve yields isolated copies of ex
   assert.equal(fetch.mock.callCount(), 2);
 });
 
-test('failed refresh leaves the valid cache intact until it expires', async (t) => {
-  let time = Date.now();
+test('market search uses the shared query engine with category, tags and real state', async (t) => {
+  const music = plugin('music', {
+    category: 'media',
+    tags: ['lyrics', 'audio'],
+    versions: [release('music', '1.0.0'), release('music', '2.0.0')],
+  });
+  const theme = plugin('theme', {
+    category: 'customization',
+    tags: ['dark'],
+  });
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(index(music, theme)),
+  );
+  const catalog = createCatalog();
+  await catalog.add(source);
+  const ids = (result) => result.items.map(({ id }) => id);
+
+  assert.deepEqual(ids(await catalog.search(source, 'lyrics')), ['music']);
+  assert.deepEqual(
+    ids(await catalog.search(source, '@category:"media"')),
+    ['music'],
+  );
+  assert.deepEqual(
+    ids(await catalog.search(source, '@category:"customization" dark')),
+    ['theme'],
+  );
+
+  const context = {
+    installed: { music: '1.0.0' },
+    enabled: (id) => id === 'music',
+  };
+  assert.deepEqual(
+    ids(await catalog.search(source, '@installed', 1, false, context)),
+    ['music'],
+  );
+  assert.deepEqual(
+    ids(await catalog.search(source, '@updates', 1, false, context)),
+    ['music'],
+  );
+  assert.deepEqual(
+    ids(await catalog.search(source, '@enabled', 1, false, context)),
+    ['music'],
+  );
+  assert.deepEqual(
+    ids(await catalog.search(source, '@disabled', 1, false, context)),
+    [],
+  );
+  assert.deepEqual(
+    ids(await catalog.search(source, '@builtin', 1, false, context)),
+    [],
+  );
+
+  const invalid = await catalog.search(source, '@category:"video"');
+  assert.equal(invalid.total, 2);
+  assert.equal(invalid.issues[0].code, 'unknown-category');
+  assert.equal((await catalog.search(source, '@installed @updates')).total, 0);
+});
+
+test('update checks combine every configured source and skip incompatible releases', async (t) => {
+  const mirror = 'https://mirror.example/index.json';
+  const primary = plugin('music', {
+    category: 'media',
+    versions: [release('music', '1.0.0'), release('music', '2.0.0')],
+  });
+  const secondary = plugin('music', {
+    category: 'media',
+    versions: [
+      release('music', '1.5.0'),
+      release('music', '3.0.0', { apiVersion: 2 }),
+    ],
+  });
+  const theme = plugin('theme', { versions: [release('theme', '1.0.0')] });
+  const fetch = t.mock.method(globalThis, 'fetch', async (url) =>
+    Response.json(url === source ? index(primary) : index(secondary, theme)),
+  );
+  const catalog = createCatalog();
+  await catalog.add(source);
+  await catalog.add(mirror);
+
+  assert.deepEqual(
+    await catalog.updates({
+      music: '1.0.0',
+      theme: '1.0.0',
+      missing: '1.0.0',
+    }),
+    { updates: { music: '2.0.0' } },
+  );
+  assert.deepEqual(await catalog.updates({ music: '2.0.0' }), {
+    updates: {},
+  });
+  assert.deepEqual(await catalog.updates({}), { updates: {} });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('failed refresh leaves the valid cache intact until it expires', async (t) => {  let time = Date.now();
   t.mock.method(Date, 'now', () => time);
   let body = index(plugin('audio'));
   const fetch = t.mock.method(globalThis, 'fetch', async () =>

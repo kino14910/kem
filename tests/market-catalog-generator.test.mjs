@@ -48,7 +48,13 @@ test('CLI reads scoped package metadata from the selected registry and publishes
   const directory = await tempDirectory(t);
   const name = '@test/music';
   const registry = 'https://registry.example/private/npm/';
-  const kem = { id: 'music', apiVersion: 1, host: './dist/host.js' };
+  const kem = {
+    id: 'music',
+    apiVersion: 1,
+    host: './dist/host.js',
+    category: 'media',
+    tags: ['Music', ' music ', 'playlist'],
+  };
   const version = (version, manifest = kem, extra = {}) => ({
     name,
     version,
@@ -116,6 +122,8 @@ test('CLI reads scoped package metadata from the selected registry and publishes
         name,
         title: 'Music player',
         description: 'Listen offline.',
+        category: 'media',
+        tags: ['music', 'playlist'],
         versions: ['2.0.0', '3.0.0-rc.10', '3.0.0-rc.2', '1.0.0'].map(
           (version) => ({
             id: 'music',
@@ -166,6 +174,7 @@ test('CLI defaults to npm and preserves existing output when a package has no co
     name: 'audio',
     title: 'audio',
     description: 'A music plugin',
+    category: 'other',
     versions: [
       { id: 'audio', name: 'audio', version: '1.0.0', registry, apiVersion: 1 },
     ],

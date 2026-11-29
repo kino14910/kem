@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve as resolvePath } from 'node:path';
 import {
+  compareMarketVersions,
   isMarketId,
   isMarketVersion,
   isRecord,
+  latestCompatibleRelease,
   MARKET_INDEX_MAX_BYTES,
   normalizeMarketSource,
   parseMarketIndex,
@@ -12,8 +14,21 @@ import {
   type MarketItem,
   type MarketRelease,
 } from '../shared/market-index.ts';
+import {
+  createPluginMatcher,
+  marketSearchDocument,
+  parsePluginQuery,
+} from '../shared/plugin-search.ts';
+import type { PluginSearchIssue } from '../shared/plugin-search.ts';
 
 export type { MarketItem, MarketTarget } from '../shared/market-index.ts';
+
+export interface MarketSearchContext {
+  /** Installed plugin ID to version, from the runtime inventory. */
+  installed?: Readonly<Record<string, string>>;
+  /** Real enabled state for installed plugins; unknown IDs stay undefined. */
+  enabled?: (id: string) => boolean | undefined;
+}
 
 export const MARKET_PAGE_SIZE = 20;
 const TTL_MS = 5 * 60 * 1000;
@@ -189,7 +204,12 @@ export function createCatalog(profileFile?: string) {
     query = '',
     page = 1,
     refresh = false,
-  ): Promise<{ items: MarketItem[]; total: number }> {
+    context: MarketSearchContext = {},
+  ): Promise<{
+    items: MarketItem[];
+    total: number;
+    issues?: PluginSearchIssue[];
+  }> {
     if (
       typeof query !== 'string' ||
       query.length > 256 ||
@@ -199,21 +219,56 @@ export function createCatalog(profileFile?: string) {
     )
       throw new Error('Invalid market search parameters');
     const { items } = await load(source, refresh);
-    const normalize = (value: string) => value.normalize('NFKC').toLowerCase();
-    const terms = normalize(query).trim().split(/\s+/u).filter(Boolean);
-    const matches = terms.length
-      ? items.filter((item) => {
-          const text = normalize(
-            `${item.id} ${item.name} ${item.title} ${item.description}`,
-          );
-          return terms.every((term) => text.includes(term));
-        })
-      : items;
+    const { query: parsed, issues } = parsePluginQuery(query);
+    const matches = createPluginMatcher(parsed);
+    const matched = items.filter((item) =>
+      matches(
+        marketSearchDocument(
+          item,
+          context.installed?.[item.id],
+          context.enabled?.(item.id),
+        ),
+      ),
+    );
     const start = (page - 1) * MARKET_PAGE_SIZE;
     return {
-      items: structuredClone(matches.slice(start, start + MARKET_PAGE_SIZE)),
-      total: matches.length,
+      items: structuredClone(matched.slice(start, start + MARKET_PAGE_SIZE)),
+      total: matched.length,
+      ...(issues.length ? { issues } : {}),
     };
+  }
+
+  /** Best-effort real update check across every configured source. */
+  async function updates(installed: Readonly<Record<string, string>> = {}) {
+    const ids = new Set(Object.keys(installed));
+    const latest = new Map<string, string>();
+    if (ids.size) {
+      const configured = await sources();
+      const indexes = await Promise.allSettled(
+        configured.map((source) => load(source, false)),
+      );
+      for (const result of indexes) {
+        if (result.status !== 'fulfilled') continue;
+        for (const item of result.value.items) {
+          if (!ids.has(item.id)) continue;
+          const release = latestCompatibleRelease(item);
+          if (!release) continue;
+          const current = latest.get(item.id);
+          if (!current || compareMarketVersions(release.version, current) > 0)
+            latest.set(item.id, release.version);
+        }
+      }
+    }
+    const available: Record<string, string> = {};
+    for (const [id, version] of latest) {
+      const installedVersion = installed[id];
+      if (
+        isMarketVersion(installedVersion) &&
+        compareMarketVersions(version, installedVersion) > 0
+      )
+        available[id] = version;
+    }
+    return { updates: available };
   }
 
   async function resolve(
@@ -232,5 +287,5 @@ export function createCatalog(profileFile?: string) {
     return structuredClone(target);
   }
 
-  return { sources, add, remove, search, resolve };
+  return { sources, add, remove, search, updates, resolve };
 }

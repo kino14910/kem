@@ -37,6 +37,8 @@ test('KEM_DEV_PLUGIN serves a built client directory and reloads it on change', 
         id,
         apiVersion: 1,
         host: './host.mjs',
+        category: 'development',
+        tags: ['Dev', 'client'],
         client: { root: './dist', entry: './client.js', label: 'Dev sample' },
       },
     }),
@@ -72,6 +74,11 @@ test('KEM_DEV_PLUGIN serves a built client directory and reloads it on change', 
   assert.equal(plugin.source, 'dev');
   assert.equal(plugin.state, 'active');
   assert.equal(plugin.managed, true);
+  assert.deepEqual(plugin.metadata, {
+    category: 'development',
+    tags: ['dev', 'client'],
+    version,
+  });
   assert.equal(plugin.client.entry, 'client.js');
   assert.equal(
     snapshot.clientGraph.entries.find((row) => row.id === id).kind,

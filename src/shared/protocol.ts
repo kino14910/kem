@@ -1,4 +1,5 @@
 import type { ReleaseMetadata } from './market-index.ts';
+import type { PluginMetadata } from './plugin-metadata.ts';
 import type {
   PluginConfiguration,
   PluginSettingValue,
@@ -39,7 +40,7 @@ export interface PluginInfo {
   entry: string;
   source: 'builtin' | 'profile' | 'local' | 'dev';
   description?: string;
-  metadata?: ReleaseMetadata & { version: string };
+  metadata?: ReleaseMetadata & PluginMetadata & { version: string };
   bundle?: string;
   patched?: boolean;
   managed?: true;

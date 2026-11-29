@@ -32,6 +32,8 @@ test('bundled plugin obeys defaults, dependency state, and host API version', as
       author: 'Example',
       version: '1.2.3',
       description: 'Music',
+      category: 'media',
+      tags: [' Music ', 'music-player'],
       defaultEnabled: false,
       host: { inject: ['clock'], apply() {} },
     },
@@ -42,12 +44,26 @@ test('bundled plugin obeys defaults, dependency state, and host API version', as
   assert.deepEqual(music(host.snapshot()).metadata, {
     author: 'Example',
     version: '1.2.3',
+    category: 'media',
+    tags: ['music', 'music-player'],
   });
   assert.equal(music(await host.setEnabled('music', true)).state, 'active');
   assert.equal(music(await host.setEnabled('clock', false)).state, 'pending');
   await assert.rejects(
     bootHost(undefined, { music: { apiVersion: 2 } }),
     /Invalid bundled/,
+  );
+  await assert.rejects(
+    bootHost(undefined, {
+      music: {
+        apiVersion: 1,
+        author: 'Example',
+        version: '1.0.0',
+        description: 'Music',
+        category: 'video',
+      },
+    }),
+    /Invalid plugin category/,
   );
 });
 
