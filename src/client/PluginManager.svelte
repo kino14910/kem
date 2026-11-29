@@ -1,13 +1,18 @@
 <script lang="ts">
-  import { Menu, Popover, Portal, Tabs } from '@skeletonlabs/skeleton-svelte';
+  import { untrack } from 'svelte';
+  import { Menu, Portal, Tabs } from '@skeletonlabs/skeleton-svelte';
   import Database from '@lucide/svelte/icons/database';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Power from '@lucide/svelte/icons/power';
   import PowerOff from '@lucide/svelte/icons/power-off';
+  import Puzzle from '@lucide/svelte/icons/puzzle';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import DiscoverPlugins from './DiscoverPlugins.svelte';
+  import X from '@lucide/svelte/icons/x';
+  import MarketInstallDialog from './MarketInstallDialog.svelte';
   import MarketSources from './MarketSources.svelte';
+  import { MarketBrowser } from './market-browser.svelte';
   import type { MarketClient } from './market';
+  import type { MarketItem } from '../shared/market-index';
   import type { PluginInfo } from '../shared/protocol';
   import { description, metadataRows, stateLabel } from './plugin-display';
 
@@ -23,6 +28,7 @@
   } = $props();
 
   function sourceLabel(plugin: PluginInfo) {
+    if (plugin.source === 'dev') return '开发目录';
     if (plugin.source === 'local') return '本地插件包';
     return plugin.managed ? 'Marketplace' : plugin.source === 'builtin' ? 'KEM built-in' : 'composition.json';
   }
@@ -37,7 +43,32 @@
   let selected = $derived(results.find(plugin => plugin.id === selectedId) ?? results[0]);
   let enabledCount = $derived(plugins.filter(plugin => plugin.enabled).length);
   let sourcesOpen = $state(false);
-  let sourcesRevision = $state(0);
+
+  const browser = new MarketBrowser(() => market);
+  let marketSelectedId = $state<string>();
+  let selectedMarket = $derived(browser.results?.items.find(item => item.id === marketSelectedId) ?? browser.results?.items[0]);
+  let confirmation = $state.raw<MarketItem>();
+
+  $effect(() => {
+    if (tab === 'discover' && !browser.sources && !browser.pending && !browser.sourceError) {
+      untrack(() => void browser.load());
+    }
+  });
+
+  $effect(() => {
+    if (tab !== 'discover') return;
+    const value = query.trim();
+    if (!browser.results || browser.pending || value === browser.query) return;
+    const timer = setTimeout(() => untrack(() => void browser.search(value, 1)), 300);
+    return () => clearTimeout(timer);
+  });
+
+  const installFromMarket: MarketClient['install'] = async (target) => {
+    const response = await onInstall(target);
+    browser.applyInstalled(response.installed);
+    browser.notice = `已安装 ${target.name}@${target.version}`;
+    return response;
+  };
 
   let localFile = $state<File>();
   function chooseFile(input: HTMLInputElement) {
@@ -72,54 +103,58 @@
           <button class="icon-button" type="button" aria-label="刷新" title="刷新" onclick={() => tab = 'discover'}>
             <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
-          <Popover open={sourcesOpen} onOpenChange={({ open }) => sourcesOpen = open} positioning={{ placement: 'bottom-end' }}>
-            <Popover.Anchor class="flex">
-              <Menu positioning={{ placement: 'bottom-end' }} onSelect={({ value }) => selectMenuItem(value)}>
-                <Menu.Trigger>
-                  {#snippet element(attributes)}
-                    <button {...attributes} class="icon-button" type="button" aria-label="更多" title="更多">
-                      <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
-                    </button>
-                  {/snippet}
-                </Menu.Trigger>
-                <Portal>
-                  <Menu.Positioner>
-                    <Menu.Content class="plugin-menu">
-                      <Menu.Item value="enable" disabled={busy || !plugins.length || enabledCount === plugins.length}>
-                        <Power size={14} strokeWidth={1.6} aria-hidden="true" />
-                        <Menu.ItemText>启用所有扩展</Menu.ItemText>
-                      </Menu.Item>
-                      <Menu.Item value="disable" disabled={busy || !enabledCount}>
-                        <PowerOff size={14} strokeWidth={1.6} aria-hidden="true" />
-                        <Menu.ItemText>禁用所有已安装的扩展</Menu.ItemText>
-                      </Menu.Item>
-                      <Menu.Separator />
-                      <Menu.Item value="sources">
-                        <Database size={14} strokeWidth={1.6} aria-hidden="true" />
-                        <Menu.ItemText>管理索引源</Menu.ItemText>
-                      </Menu.Item>
-                    </Menu.Content>
-                  </Menu.Positioner>
-                </Portal>
-              </Menu>
-            </Popover.Anchor>
+          <Menu positioning={{ placement: 'bottom-end' }} onSelect={({ value }) => selectMenuItem(value)}>
+            <Menu.Trigger>
+              {#snippet element(attributes)}
+                <button {...attributes} class="icon-button" type="button" aria-label="更多" title="更多">
+                  <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              {/snippet}
+            </Menu.Trigger>
             <Portal>
-              <Popover.Positioner>
-                <Popover.Content class="plugin-sources">
-                  <h3>索引源</h3>
-                  <MarketSources {market} open={sourcesOpen} onchange={() => sourcesRevision += 1} />
-                </Popover.Content>
-              </Popover.Positioner>
+              <Menu.Positioner>
+                <Menu.Content class="plugin-menu">
+                  <Menu.Item value="enable" disabled={busy || !plugins.length || enabledCount === plugins.length}>
+                    <Power size={14} strokeWidth={1.6} aria-hidden="true" />
+                    <Menu.ItemText>启用所有扩展</Menu.ItemText>
+                  </Menu.Item>
+                  <Menu.Item value="disable" disabled={busy || !enabledCount}>
+                    <PowerOff size={14} strokeWidth={1.6} aria-hidden="true" />
+                    <Menu.ItemText>禁用所有已安装的扩展</Menu.ItemText>
+                  </Menu.Item>
+                  <Menu.Separator />
+                  <Menu.Item value="sources">
+                    <Database size={14} strokeWidth={1.6} aria-hidden="true" />
+                    <Menu.ItemText>管理索引源</Menu.ItemText>
+                  </Menu.Item>
+                </Menu.Content>
+              </Menu.Positioner>
             </Portal>
-          </Popover>
+          </Menu>
         </div>
       </header>
       {#if localFile}
-        <div class="import-confirm">
-          <p>安装 <strong>{localFile.name}</strong>？插件将在本机运行代码，请确认你信任其来源。</p>
-          <button type="button" class="link" disabled={busy} onclick={importFile}>确认安装</button>
-          <button type="button" class="link" onclick={() => localFile = undefined}>取消</button>
-        </div>
+        <dialog class="dialog preset-filled-surface-100-900 animate-dialog [--dialog-width:min(28rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto wrap-anywhere"
+          aria-labelledby="local-install-title" aria-describedby="local-install-warning" closedby="any"
+          {@attach dialog => { dialog.showModal(); }} onclose={() => localFile = undefined}>
+          <header class="flex items-center justify-between gap-3">
+            <h2 id="local-install-title" class="h3">安装本地插件</h2>
+            <button class="icon-button" type="button" aria-label="关闭" title="关闭"
+              onclick={event => event.currentTarget.closest('dialog')?.close()}>
+              <X size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </header>
+          <article>
+            <p>安装 <strong>{localFile.name}</strong>？插件将在本机运行代码，请确认你信任其来源。</p>
+            <p id="local-install-warning">插件会以当前用户的权限运行 Node.js 代码，可以访问该用户可访问的文件和系统资源。</p>
+          </article>
+          <footer class="flex flex-wrap justify-end gap-2">
+            <form method="dialog">
+              <button class="btn preset-tonal" type="submit">取消</button>
+            </form>
+            <button class="btn preset-filled-primary" type="button" disabled={busy} onclick={importFile}>确认安装</button>
+          </footer>
+        </dialog>
       {/if}
       <input class="input search" type="search" aria-label="搜索插件" placeholder="Search installed and marketplace plugins" bind:value={query} />
       <Tabs.List class="grid grid-cols-2" aria-label="插件管理">
@@ -127,7 +162,8 @@
           INSTALLED <span>{results.length}</span>
         </Tabs.Trigger>
         <Tabs.Trigger class="btn-xs gap-1 px-1.5 data-selected:preset-tonal-brand" value="discover">
-          MARKETPLACE <RefreshCw size={12} aria-hidden="true" />
+          MARKETPLACE
+          {#if browser.results}<span>{browser.results.total}</span>{:else}<RefreshCw size={12} aria-hidden="true" />{/if}
         </Tabs.Trigger>
       </Tabs.List>
       <Tabs.Content value="installed">
@@ -152,7 +188,57 @@
         </div>
       </Tabs.Content>
       <Tabs.Content value="discover">
-        <p class="empty">Browse plugins from the configured market indexes.</p>
+        {#if tab === 'discover'}
+          <div class="flex min-w-0 flex-col gap-2.5">
+            {#if browser.sources?.length}
+              <div class="market-toolbar">
+                <select class="select market-source" aria-label="索引源" disabled={!!browser.pending} value={browser.source}
+                  onchange={event => void browser.selectSource(event.currentTarget.value)}>
+                  {#each browser.sources as address (address)}<option value={address}>{address}</option>{/each}
+                </select>
+                <button class="icon-button" type="button" aria-label="刷新索引" title="刷新索引" disabled={!!browser.pending}
+                  onclick={() => void browser.search(browser.query, browser.page, true)}>
+                  <RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              </div>
+            {/if}
+            {#if browser.pending === 'sources'}<p class="empty" role="status">正在读取索引源…</p>{/if}
+            {#if browser.sourceError}
+              <p class="alert" role="alert">{browser.sourceError}</p>
+              <button class="link" type="button" onclick={() => void browser.load()}>重新读取</button>
+            {/if}
+            {#if browser.sources && !browser.sources.length}
+              <p class="empty" role="status">暂无索引源。添加索引源后即可发现插件。</p>
+              <button class="link" type="button" onclick={() => sourcesOpen = true}>添加索引源</button>
+            {/if}
+            {#if browser.pending === 'search'}<p class="empty" role="status">正在读取插件…</p>{/if}
+            {#if browser.searchError}<p class="alert" role="alert">{browser.searchError}</p>{/if}
+            <div class="cards">
+              {#each browser.results?.items ?? [] as item (item.id)}
+                {@const installed = browser.installedVersion(item.id)}
+                {@const compatible = item.versions.some(target => target.apiVersion === 1)}
+                <button class="plugin-card" type="button" aria-current={selectedMarket?.id === item.id ? 'true' : undefined} onclick={() => marketSelectedId = item.id}>
+                  <span class="card-title">
+                    <strong>{item.title}</strong>
+                    <span class="badge" data-active={!!installed}>{installed ? `已安装 ${installed}` : compatible ? '未安装' : '不兼容'}</span>
+                  </span>
+                  <span class="card-source">{item.name}</span>
+                  <span class="card-desc">{item.description || '暂无描述'}</span>
+                </button>
+              {/each}
+            </div>
+            {#if browser.results && !browser.results.items.length && !browser.pending && !browser.searchError}
+              <p class="empty" role="status">{browser.query ? '没有匹配的插件' : '此索引源暂无插件'}</p>
+            {/if}
+            {#if browser.pageCount > 1}
+              <nav class="pagination" aria-label="搜索结果分页">
+                <button class="link" type="button" disabled={!!browser.pending || browser.page <= 1} onclick={() => void browser.search(browser.query, browser.page - 1)}>上一页</button>
+                <span role="status">{browser.page} / {browser.pageCount}</span>
+                <button class="link" type="button" disabled={!!browser.pending || browser.page >= browser.pageCount} onclick={() => void browser.search(browser.query, browser.page + 1)}>下一页</button>
+              </nav>
+            {/if}
+          </div>
+        {/if}
       </Tabs.Content>
     </aside>
 
@@ -194,14 +280,90 @@
         {:else}
           <article class="detail-card empty-detail">Select a plugin to view details.</article>
         {/if}
+      {:else if selectedMarket}
+        {@const item = selectedMarket}
+        {@const installed = browser.installedVersion(item.id)}
+        {@const compatible = item.versions.some(target => target.apiVersion === 1)}
+        {@const release = item.versions.find(target => target.apiVersion === 1) ?? item.versions[0]}
+        {@const iconUrl = item.icon === `icons/${item.id}.png` ? URL.parse(item.icon, browser.source)?.href : undefined}
+        <article class="detail-card">
+          <header class="detail-header">
+            <div class="detail-title">
+              <span class="detail-icon" aria-hidden="true">
+                <Puzzle size={18} />
+                {#key iconUrl}
+                  {#if iconUrl}
+                    <img src={iconUrl} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+                      onerror={event => event.currentTarget.setAttribute('hidden', '')} />
+                  {/if}
+                {/key}
+              </span>
+              <h3>{item.title}</h3>
+              <span class="badge" data-active={!!installed}>{installed ? `已安装 ${installed}` : '未安装'}</span>
+            </div>
+            <code class="id-chip">{item.name}</code>
+          </header>
+          <p class="detail-desc">{item.description || '暂无描述'}</p>
+          <dl class="detail-meta">
+            {#each metadataRows(release.version, release.metadata) as row (row.label)}
+              <dt>{row.label}</dt><dd>{row.value}</dd>
+            {/each}
+            <dt>npm 包</dt><dd>{release.name}@{release.version}</dd>
+            <dt>索引源</dt><dd>{browser.source}</dd>
+          </dl>
+          <section class="detail-section">
+            <h4>TAGS</h4>
+            <ul class="chips">
+              <li class="chip">API {release.apiVersion}</li>
+              <li class="chip">{item.versions.length} 个版本</li>
+              <li class="chip">{URL.parse(browser.source)?.host ?? browser.source}</li>
+            </ul>
+          </section>
+          {#if !compatible}<p class="empty">没有兼容 API 1 的版本</p>{/if}
+          {#if browser.notice}<p class="success" role="status">{browser.notice}</p>{/if}
+          <footer class="detail-actions">
+            <button type="button" class="btn preset-tonal-surface" disabled={busy || !!browser.pending || !compatible}
+              onclick={() => { browser.notice = ''; confirmation = item; }}>选择版本安装</button>
+          </footer>
+        </article>
       {:else}
-        {#key sourcesRevision}
-          <DiscoverPlugins {market} {busy} {onInstall} />
-        {/key}
+        <article class="detail-card empty-detail">
+          {#if browser.pending === 'sources'}正在读取索引源…
+          {:else if browser.sourceError}索引源读取失败。
+          {:else if browser.sources && !browser.sources.length}添加索引源后即可发现插件。
+          {:else if browser.pending === 'search'}正在读取插件…
+          {:else if browser.searchError}插件读取失败。
+          {:else}Select a plugin to view details.{/if}
+        </article>
       {/if}
     </section>
   </div>
 </Tabs>
+
+{#if confirmation}
+  <MarketInstallDialog item={confirmation} source={browser.source} {busy} installed={browser.installedVersion(confirmation.id)} onInstall={installFromMarket} onDismiss={() => confirmation = undefined} />
+{/if}
+
+{#if sourcesOpen}
+  <dialog class="dialog preset-filled-surface-100-900 animate-dialog [--dialog-width:min(32rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto wrap-anywhere"
+    aria-labelledby="sources-title" closedby="any"
+    {@attach dialog => { dialog.showModal(); }}
+    onclose={() => sourcesOpen = false}>
+    <header class="sources-header">
+      <h2 id="sources-title" class="h3">管理索引源</h2>
+      <button class="icon-button" type="button" aria-label="关闭" title="关闭"
+        onclick={event => event.currentTarget.closest('dialog')?.close()}>
+        <X size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+    </header>
+    <MarketSources {market} open={sourcesOpen} onchange={sources => browser.adoptSources(sources)} />
+    <footer class="flex justify-end">
+      <form method="dialog">
+        <button class="btn preset-tonal" type="submit">关闭</button>
+      </form>
+    </footer>
+  </dialog>
+{/if}
 
 <style>
   .shell { display: grid; grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
@@ -210,37 +372,41 @@
   .catalog-header h2 { font-size: 1rem; font-weight: 650; }
   .import-link:focus-within { outline: 2px solid currentColor; }
   .import-link { align-self: center; }
-  .import-confirm { font-size: .8rem; overflow-wrap: anywhere; }
-  .import-confirm button { margin-inline-end: .75rem; }
   .header-actions { display: flex; gap: .35rem; }
   :global(.plugin-menu) { z-index: 30; min-width: 12.5rem; padding: .3rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--panel-bg); box-shadow: 0 14px 32px rgb(0 0 0 / .22); }
   :global(.plugin-menu [role='menuitem']) { display: flex; align-items: center; gap: .45rem; padding: .45rem .55rem; border-radius: .4rem; font-size: .82rem; cursor: pointer; }
   :global(.plugin-menu [role='menuitem'][data-highlighted]) { color: var(--accent); background: light-dark(var(--color-surface-200), var(--color-surface-800)); }
   :global(.plugin-menu [role='menuitem'][data-disabled]) { opacity: .45; cursor: not-allowed; }
   :global(.plugin-menu [role='separator']) { height: 1px; margin: .3rem 0; border: 0; background: var(--line); }
-  :global(.plugin-sources) { z-index: 30; width: min(22rem, calc(100vw - 2rem)); padding: .85rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--panel-bg); box-shadow: 0 16px 36px rgb(0 0 0 / .24); }
-  :global(.plugin-sources h3) { margin-bottom: .6rem; font-size: .82rem; font-weight: 650; }
   .icon-button { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: .5rem; color: var(--muted); cursor: pointer; }
   .icon-button:hover { background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--accent); }
   .search { width: 100%; }
+  .market-toolbar { display: flex; align-items: center; gap: .4rem; }
+  .market-source { flex: 1; min-width: 0; width: auto; font-size: .78rem; }
   .cards { display: flex; flex-direction: column; gap: .5rem; }
   .plugin-card { display: flex; flex-direction: column; gap: .25rem; width: 100%; padding: .7rem .75rem; border: 1px solid var(--line); border-radius: .55rem; background: light-dark(var(--color-surface-50), var(--color-surface-900)); text-align: start; cursor: pointer; }
   .plugin-card:hover { border-color: var(--accent); }
   .plugin-card[aria-current='true'] { border-color: var(--accent); background: light-dark(var(--color-primary-100), var(--color-primary-950)); }
   .card-title { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
   .card-title strong { min-width: 0; font-size: .88rem; font-weight: 650; overflow-wrap: anywhere; }
-  .card-source { font-size: .7rem; color: var(--muted); }
+  .card-source { font-size: .7rem; color: var(--muted); overflow-wrap: anywhere; }
   .card-desc { display: -webkit-box; overflow: hidden; font-size: .78rem; line-height: 1.35; color: var(--muted); line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .badge { flex-shrink: 0; padding: .15rem .5rem; border-radius: 1rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .7rem; white-space: nowrap; }
   .badge[data-active='true'] { color: var(--accent); }
   .empty { font-size: .78rem; color: var(--muted); }
+  .alert { font-size: .78rem; overflow-wrap: anywhere; }
+  .success { color: var(--accent); font-size: .85rem; }
   .link { color: var(--accent); font-size: .78rem; text-decoration: underline; cursor: pointer; }
+  .link:disabled { opacity: .45; cursor: not-allowed; }
+  .pagination { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding-top: .5rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .75rem; }
   .detail-pane { min-width: 0; }
   .detail-card { display: flex; flex-direction: column; gap: .9rem; padding: 1.1rem; border: 1px solid var(--line); border-radius: .85rem; background: var(--panel-bg); }
   .empty-detail { color: var(--muted); font-size: .85rem; }
   .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
   .detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
   .detail-title h3 { min-width: 0; font-size: 1.05rem; font-weight: 650; overflow-wrap: anywhere; }
+  .detail-icon { position: relative; display: grid; place-items: center; flex: none; width: 2.4rem; height: 2.4rem; border-radius: .55rem; overflow: hidden; color: var(--accent); background: light-dark(var(--color-primary-100), var(--color-primary-900)); }
+  .detail-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: inherit; }
   .id-chip { align-self: flex-start; padding: .2rem .45rem; border-radius: .35rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .72rem; overflow-wrap: anywhere; }
   .detail-desc { font-size: .9rem; line-height: 1.5; }
   .detail-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .75rem; font-size: .78rem; }
@@ -250,5 +416,6 @@
   .chips { display: flex; flex-wrap: wrap; gap: .35rem; }
   .chip { padding: .2rem .55rem; border-radius: .4rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .72rem; }
   .detail-actions { display: flex; align-items: center; gap: .65rem; padding-top: .9rem; border-top: 1px solid var(--line); font-size: .8rem; }
+  .sources-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
   @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } }
 </style>

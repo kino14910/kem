@@ -79,11 +79,11 @@
 {#if error}<p role="alert">{error}</p>{/if}
 
 <style>
-  .sources { display: grid; gap: .35rem; margin-bottom: .6rem; }
-  .sources li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-  .address { min-width: 0; font: .75rem/1.4 monospace; overflow-wrap: anywhere; }
-  form { display: grid; gap: .4rem; }
-  .row { display: flex; align-items: center; gap: .45rem; }
+  .sources { display: grid; gap: .5rem; margin-bottom: .85rem; }
+  .sources li { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+  .address { min-width: 0; font: .82rem/1.45 monospace; overflow-wrap: anywhere; }
+  form { display: grid; gap: .45rem; }
+  .row { display: flex; align-items: center; gap: .5rem; }
   .row .input { flex: 1 1 10rem; width: auto; min-width: 0; }
-  label, .muted { color: var(--muted); font-size: .78rem; }
+  label, .muted { color: var(--muted); font-size: .85rem; }
 </style>

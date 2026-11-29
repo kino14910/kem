@@ -1,4 +1,5 @@
 <script lang="ts">
+  import X from '@lucide/svelte/icons/x';
   import type { MarketItem, MarketTarget } from '../shared/market-index.ts';
   import type { MarketClient } from './market';
   import { metadataRows } from './plugin-display';
@@ -42,9 +43,15 @@
   }
 </script>
 
-<dialog class="panel install-dialog" {@attach dialog => { dialog.showModal(); }} aria-labelledby="market-install-title" aria-describedby="market-install-warning"
+<dialog class="dialog preset-filled-surface-100-900 animate-dialog [--dialog-width:min(31rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto wrap-anywhere" {@attach dialog => { dialog.showModal(); }} aria-labelledby="market-install-title" aria-describedby="market-install-warning" closedby="any"
   onclose={onDismiss} oncancel={event => { if (installing) event.preventDefault(); }}>
-  <h2 id="market-install-title">确认安装 · {item.title}</h2>
+  <header class="flex items-center justify-between gap-3">
+    <h2 id="market-install-title" class="h3">确认安装 · {item.title}</h2>
+    <button class="icon-button" type="button" aria-label="关闭" title="关闭" disabled={installing}
+      onclick={event => event.currentTarget.closest('dialog')?.close()}>
+      <X class="size-4" aria-hidden="true" />
+    </button>
+  </header>
   <form onsubmit={event => { event.preventDefault(); void install(target, event.currentTarget.closest('dialog')); }}>
     <label for="market-install-version">安装版本</label>
     <select id="market-install-version" class="select" disabled={installing}
@@ -77,9 +84,7 @@
 </dialog>
 
 <style>
-  .install-dialog { width: min(31rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; margin: auto; color: inherit; overflow-wrap: anywhere; }
-  .install-dialog::backdrop { background: rgb(0 0 0 / .5); }
-  form { display: grid; gap: .65rem; margin-top: .85rem; }
+  form { display: grid; gap: .65rem; }
   dl { font-size: .9rem; }
   dl > div { padding-top: .45rem; margin-top: .45rem; align-items: baseline; }
   dt { flex: none; }
