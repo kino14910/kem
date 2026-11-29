@@ -23,10 +23,19 @@ Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node
     "apiVersion": 1,
     "host": "./dist/host.mjs",
     "title": "Sample",
-    "description": "An example Host plugin"
+    "description": "An example Host plugin",
+    "configuration": {
+      "sample.autoStart": {
+        "type": "boolean",
+        "default": true,
+        "description": "启动时自动运行"
+      }
+    }
   }
 }
 ```
+
+`kem.configuration` 与内置 manifest 的 `configuration` 使用相同格式：键必须以 `<id>.` 开头，支持 `string`、`number`、`boolean`，可带 `enum`、`minimum`、`maximum`、`step`、`title` 和 `description`。生效值保存在 profile 同级的 `settings.json` 顶层，设置页会自动生成对应控件；卸载插件不会删除这些键，残留值在读取时被忽略。
 
 `id` 以小写字母开头，后续允许小写字母、数字和连字符，总长最多 64 个字符。保持 ID、包名和 registry 稳定。Host 拒绝内置插件或手工 `plugins.json` 的冲突，也会拒绝把已管理的 ID 切换到另一包名或 registry。`host` 是包内以 `./` 开头的路径。安装使用精确版本和锁文件，禁用 npm lifecycle scripts 和 Git、本地文件、目录依赖，因此发布包应包含可直接使用的构建产物。
 

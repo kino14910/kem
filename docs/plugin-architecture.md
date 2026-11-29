@@ -50,7 +50,7 @@ Host 快照是窗口的事实来源。`GET /api/runtime` 返回 `{ bootId, revis
 - `/api/runtime/events` 的首帧和变更帧都是 `event: snapshot`。断线不回放历史：重连即取得最新已提交快照。每个慢连接只保留最新待发快照，不积压逐个变更。`GET /api/runtime?since=<revision>&boot=<bootId>` 仍供显式查询使用，不是推送协议的一环。
 - 同一 `bootId` 内快照按 `revision` 排序，窗口串行应用 HTTP 和 SSE 的结果；换代后丢弃旧 Host 的迟到结果。Host 事务完成后才发布；Cordis 自身造成的插件状态变化也会在稳定后重新核对。
 
-**与 DeepSeek Harness 的取舍。** 复制的是共享配置解析、Host 生成模块图、按图协调 Fiber 和连接首帧全量同步。KEM 交付单个 Electron 应用，不复制 Web 首屏的 combo 分批、远程 Peer 身份模型或多应用 launcher。市场客户端通过浏览器原生 ESM 加载，一个默认导出入口可包含相对分块与二进制资源。宿主与插件共享 import map 映射的 Svelte 模块。整份客户端目录以内容哈希标识；开发者可显式重新导入同版本本地包。这里没有目录 watcher，也不把改写安装目录当作发布操作。磁盘上 profile 的重读仍由「重载 Host」触发，不是 Host 源代码 HMR。
+**与 DeepSeek Harness 的取舍。** 复制的是共享配置解析、Host 生成模块图、按图协调 Fiber 和连接首帧全量同步。KEM 交付单个 Electron 应用，不复制 Web 首屏的 combo 分批、远程 Peer 身份模型或多应用 launcher。市场客户端通过浏览器原生 ESM 加载，一个默认导出入口可包含相对分块与二进制资源。宿主与插件共享 import map 映射的 Svelte 模块。整份客户端目录以内容哈希标识；开发者可显式重新导入同版本本地包，或在「设置 → 插件开发」填写目录（也可用 `KEM_DEV_PLUGIN` 环境变量）在开发时直连插件（只监听客户端根目录，Host 代码仍由「重载 Host」重启）。市场安装目录没有目录 watcher，也不把改写安装目录当作发布操作。
 
 ## 添加源码插件
 
@@ -58,6 +58,50 @@ Host 快照是窗口的事实来源。`GET /api/runtime` 返回 `{ bootId, revis
 2. 默认导出 `BundledPlugin`，设置 `apiVersion: 1`、`author`、`version` 和 `description`。可用 `defaultEnabled` 控制初始状态，用 `bundle` 指定内置组合层（默认 `kem`），用 `host` 注册 Cordis 插件。
 3. 如需窗口端功能，在 manifest 声明 `client: {}`（可选 `requires`）并添加 `client.ts` 并默认导出 Cordis 插件。可通过 `ctx.navRail.add` 注册页面，通过 `useWindowContext()` 在页面获取窗口上下文。
 4. 运行 `pnpm start`，在「运行时」启用插件。验证命令为 `pnpm test`、`pnpm typecheck`、`pnpm build`。
+
+### 插件设置
+
+manifest 可以用 `configuration` 声明设置项。键必须以 `<插件 id>.` 开头，值写入 profile 同级的 `settings.json` 顶层，与 `workbench.*`、`proxy.*` 等应用设置共用同一文件。
+
+```ts
+export default {
+  apiVersion: 1,
+  author: 'kino',
+  version: '1.0.0',
+  description: '本地播放器',
+  configuration: {
+    'local-player.volume': {
+      type: 'number',
+      default: 80,
+      minimum: 0,
+      maximum: 100,
+      description: '默认音量',
+    },
+    'local-player.fade': { type: 'boolean', default: true },
+    'local-player.theme': {
+      type: 'string',
+      enum: ['light', 'dark'],
+      default: 'dark',
+    },
+  },
+} satisfies BundledPlugin;
+```
+
+Host 启动时读取 settings.json，把已声明键的生效值（存储值合法时优先，否则用默认值）放进快照，设置页据此自动生成开关、输入框或下拉框。写入由主进程串行完成，Host 收到通知后重新读取；文件损坏时保留上一次有效值。插件卸载不会删除其键，其他插件与应用的残留键在读取时被忽略。
+
+需要在 Host 插件中读取设置时声明 `inject: ['configuration']`：
+
+```ts
+export default {
+  inject: ['configuration'],
+  apply(ctx) {
+    const volume = ctx.configuration.get('local-player.volume'); // 生效值
+    const all = ctx.configuration.getAll();
+    ctx.effect(() => ctx.configuration.onChange(({ key, value }) => {}));
+    void ctx.configuration.update('local-player.volume', 60); // 校验并请求主进程持久化
+  },
+};
+```
 
 ### 界面贡献
 

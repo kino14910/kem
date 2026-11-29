@@ -19,6 +19,19 @@ pnpm start
 
 本地导入使用离线模式，支持最大 32 MiB 的包。请将运行时依赖打入发布包，且仅安装信任的插件，因为 Host 代码以当前用户身份运行。
 
+## 开发时直连插件目录
+
+调试独立仓库的插件（例如 `D:\projects\kem-local-player`）时，不必每次 `pnpm pack` 再导入。先让插件产出 `dist/`（`pnpm dev` 或 `pnpm build`），再带环境变量启动 KEM：
+
+```powershell
+$env:KEM_DEV_PLUGIN='D:\projects\kem-local-player'
+pnpm start
+```
+
+Host 按该目录 `package.json` 的 `kem` 字段直接加载 `host.mjs` 和 `kem.client.root`，不做 npm 安装、不写入 `market-packages`，并优先于同 ID 的已安装市场包。`kem.client.root` 内的文件变化会被监听：插件端 `pnpm dev` 重新构建后，窗口里的客户端插件自动按新哈希重新挂载。修改 `host.mjs` 或包元数据后，在「运行时」点击「重载 Host」。该变量仅用于开发，打包应用不要设置。
+
+也可以不设环境变量，在「设置 → 插件开发」中填写同一目录并保存，再点击「重载 Host」。该值保存在 `userData/settings.json`，重启后保留；留空则回退到启动时的 `KEM_DEV_PLUGIN` 环境变量。
+
 ## 添加 Host 插件
 
 在 Electron 的 `userData` 目录（Windows 默认为 `%APPDATA%\kem`）创建 `composition.json` 和 `sample.mjs`，然后重启应用。`composition.json` 是有序的组合 patch；`disabled` 只记录与下层默认值的差异。Host 以当前用户身份执行这些模块，请使用受信任的插件。
