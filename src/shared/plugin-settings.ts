@@ -12,6 +12,11 @@ export interface PluginSettingDefinition {
   minimum?: number;
   maximum?: number;
   step?: number;
+  /**
+   * The setting needs a live client binding (`ctx.settingBindings`) to be
+   * meaningful; the generic settings page hides it when no binding is active.
+   */
+  clientControlled?: boolean;
 }
 
 /** Declared by a plugin under its own `<plugin-id>.` namespace. */
@@ -103,6 +108,12 @@ function parseDefinition(key: string, value: unknown): PluginSettingDefinition {
     `${key}.description`,
     MAX_DESCRIPTION_LENGTH,
   );
+  if (
+    value.clientControlled !== undefined &&
+    typeof value.clientControlled !== 'boolean'
+  )
+    invalid(`${key}.clientControlled 必须是布尔值`);
+  const clientControlled = value.clientControlled === true;
   const enumItems = parseEnum(value.enum, key, type);
   const fallback = value.default;
 
@@ -113,6 +124,7 @@ function parseDefinition(key: string, value: unknown): PluginSettingDefinition {
       default: fallback,
       ...(title && { title }),
       ...(description && { description }),
+      ...(clientControlled && { clientControlled }),
     };
   }
 
@@ -152,6 +164,7 @@ function parseDefinition(key: string, value: unknown): PluginSettingDefinition {
       ...(typeof minimum === 'number' && { minimum }),
       ...(typeof maximum === 'number' && { maximum }),
       ...(typeof step === 'number' && { step }),
+      ...(clientControlled && { clientControlled }),
     };
   }
 
@@ -167,6 +180,7 @@ function parseDefinition(key: string, value: unknown): PluginSettingDefinition {
     ...(title && { title }),
     ...(description && { description }),
     ...(enumItems && { enum: enumItems }),
+    ...(clientControlled && { clientControlled }),
   };
 }
 

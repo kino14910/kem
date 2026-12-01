@@ -4,6 +4,7 @@ import type {
   PluginConfiguration,
   PluginSettingValue,
 } from './plugin-settings.ts';
+import type { ShortcutSnapshot } from './shortcuts.ts';
 
 export const MAX_LOCAL_ARCHIVE_BYTES = 32 * 1024 * 1024;
 
@@ -46,6 +47,8 @@ export interface PluginInfo {
   managed?: true;
   client?: ClientInfo;
   clientError?: string;
+  /** Local projection of a client waiting for an injected service. */
+  clientPending?: true;
   /** Settings declared by the plugin; rendered by the Settings page. */
   configuration?: PluginConfiguration;
   /** Effective values for declared keys (stored value or declared default). */
@@ -67,12 +70,15 @@ export interface RuntimeSnapshot {
   clientGraph: ClientGraph;
   plugins: PluginInfo[];
   report: { platform: string; startedAt: string } | null;
+  shortcuts: ShortcutSnapshot;
 }
 
 export const snapshotPath = '/api/runtime';
 export const eventsPath = '/api/runtime/events';
 export const clientEntryPath = '/api/client-entry';
 export const clientResourcePrefix = '/api/client-resource/';
+export const pluginSettingPath = '/api/settings/plugin';
+export const shortcutTriggerPath = '/api/shortcuts/trigger';
 export function entryPath(id: string, enabled: boolean) {
   return `${snapshotPath}/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`;
 }

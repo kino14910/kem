@@ -6,4 +6,6 @@ declare module 'svelte/internal/client';
 declare module 'svelte/internal/disclose-version';
 interface Window {
   kemDesktop: import('./shared/desktop').DesktopBridge;
+  kemTrayPlayer: import('./shared/tray-player').TrayPlayerBridge;
+  kemCaption: import('./shared/caption-overlay').CaptionOverlayBridge;
 }
