@@ -15,6 +15,11 @@ import {
   DEFAULT_PROXY_SETTINGS,
   type ProxySettings,
 } from '../shared/proxy-settings.ts';
+import {
+  normalizeShortcutSettings,
+  shortcutPlatform,
+  type ShortcutSettings,
+} from '../shared/shortcuts.ts';
 
 async function readOptional(file: string) {
   try {
@@ -129,10 +134,24 @@ export function createSettingsFile(directory: string) {
     const { data } = await read();
     return validateAppearance({ ...appearanceDefaults, ...data });
   }
-  async function readDevPlugin() {
+  async function readDevPlugins() {
     const { data } = await read();
-    const value = data['plugins.devDirectory'];
-    return typeof value === 'string' ? value : '';
+    const stored = data['plugins.devDirectories'];
+    if (Array.isArray(stored))
+      return stored
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim())
+        .filter(Boolean);
+    // Migrate the single-directory key written by earlier versions.
+    const legacy = data['plugins.devDirectory'];
+    return typeof legacy === 'string' && legacy.trim() ? [legacy.trim()] : [];
   }
-  return { readAppearance, readProxy, readDevPlugin, write };
+  async function readShortcuts(): Promise<ShortcutSettings> {
+    const { data } = await read();
+    return normalizeShortcutSettings(
+      data.shortcuts,
+      shortcutPlatform(process.platform),
+    );
+  }
+  return { readAppearance, readProxy, readDevPlugins, readShortcuts, write };
 }
