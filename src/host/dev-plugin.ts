@@ -1,6 +1,6 @@
 import { watch } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep, delimiter } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type { ClientInfo } from '../shared/protocol.ts';
@@ -66,6 +66,17 @@ async function checkedFile(parent: string, path: string) {
       'Dev plugin file escapes its directory or is not a file: ' + path,
     );
   return canonical;
+}
+
+/** `KEM_DEV_PLUGIN` accepts one package directory or a `path.delimiter`-separated
+ * list; newlines are accepted too for readability in shell profiles. */
+export function parseDevPluginDirectories(value: string | undefined): string[] {
+  if (!value) return [];
+  return value
+    .split(delimiter)
+    .flatMap((entry) => entry.split(/\r?\n/))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 /** Read an unpacked plugin package for `KEM_DEV_PLUGIN`, skipping the market
@@ -142,6 +153,20 @@ export async function readDevPlugin(input: string): Promise<DevPlugin> {
       }),
     privateFiles,
   };
+}
+
+/** Read every directory and reject duplicate plugin ids before boot. */
+export async function readDevPlugins(
+  inputs: readonly string[],
+): Promise<DevPlugin[]> {
+  const plugins = new Map<string, DevPlugin>();
+  for (const input of inputs) {
+    const plugin = await readDevPlugin(input);
+    if (plugins.has(plugin.id))
+      throw new Error(`Duplicate dev plugin id: ${plugin.id}`);
+    plugins.set(plugin.id, plugin);
+  }
+  return [...plugins.values()];
 }
 
 /** Re-hash the client root. Returns false while the build output is unchanged. */

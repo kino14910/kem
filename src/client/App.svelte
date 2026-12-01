@@ -8,7 +8,7 @@
   import PluginManager from './PluginManager.svelte';
   import { stateLabel, description } from './plugin-display';
   import WorkbenchSwitch from './WorkbenchSwitch.svelte';
-  import type { createSlots } from './slots';
+  import type { SlotService } from './slots';
   import type { MarketClient, MarketInstall } from './market';
   import { MAX_LOCAL_ARCHIVE_BYTES } from '../shared/protocol';
   import type { RuntimeSnapshot } from '../shared/protocol';
@@ -16,7 +16,7 @@
   interface Props {
     rail: NavRailService;
     surfaces: SurfaceService;
-    panels: ReturnType<typeof createSlots>['entries'];
+    panels: SlotService['entries'];
     market: MarketClient;
     live: Readable<RuntimeSnapshot | null>;
     load: () => Promise<RuntimeSnapshot>;
@@ -39,12 +39,6 @@
     if (selected && next?.plugins.some((plugin) => plugin.id === selected))
       rail.select(selected);
   }
-  let liveSnapshot: RuntimeSnapshot | null = null;
-  $effect(() => live.subscribe((next) => {
-    if (!next || next === liveSnapshot) return;
-    liveSnapshot = next;
-    snapshot = next;
-  }));
   let error = $state('');
   async function refresh(operation: () => Promise<RuntimeSnapshot>) {
     if (busy) return;
@@ -110,6 +104,7 @@
   }
   onMount(() => {
     void refresh(load);
+    return live.subscribe((next) => { if (next) snapshot = next; });
   });
   function installLocal(file: File) {
     return refresh(async () => {
@@ -149,7 +144,7 @@
     <section class="panel" aria-label="Host 插件"><div class="panel-title"><h2>Host 插件</h2><span>{snapshot.plugins.filter(p => p.state === 'active').length} / {snapshot.plugins.length} 运行中</span></div>
       {#each snapshot.plugins as plugin (plugin.id)}
         <div class="plugin"><div><b>{plugin.id}</b><p>{description(plugin)}</p></div>
-          <span class="status" data-active={plugin.state === 'active' && !plugin.clientError}>{stateLabel(plugin)}</span>
+          <span class="status" data-active={plugin.state === 'active' && !plugin.clientError && !plugin.clientPending}>{stateLabel(plugin)}</span>
           <WorkbenchSwitch
             label={'启用 ' + plugin.id}
             checked={plugin.enabled}

@@ -1,30 +1,34 @@
-import { type Context } from '@deepseek-ai/cordis';
-import type { Component } from 'svelte';
+import { Service, type Context } from '@deepseek-ai/cordis';
 import { writable, readonly } from 'svelte/store';
-import type { RuntimeSnapshot } from '../shared/protocol';
+import type { Component } from 'svelte';
+import type { RuntimeSnapshot } from '../shared/protocol.ts';
 
 export type Panel = Component<{ snapshot: RuntimeSnapshot }>;
-export function createSlots() {
-  const entries = writable<ReadonlyMap<string, Panel>>(new Map());
-  const panels = new Map<string, Panel>();
-  return {
-    entries: readonly(entries),
-    register(id: string, panel: Panel) {
-      if (panels.has(id)) throw new Error(`Duplicate panel ${id}`);
-      panels.set(id, panel);
-      entries.set(new Map(panels));
+export class SlotService extends Service {
+  private readonly panels = new Map<string, Panel>();
+  private readonly state = writable<ReadonlyMap<string, Panel>>(new Map());
+  readonly entries = readonly(this.state);
+
+  constructor(ctx: Context) {
+    super(ctx, 'slots');
+  }
+
+  register(id: string, panel: Panel) {
+    if (!id.trim() || this.panels.has(id))
+      throw new Error(`Invalid or duplicate panel ${id}`);
+    return this.ctx.effect(() => {
+      this.panels.set(id, panel);
+      this.state.set(new Map(this.panels));
       return () => {
-        panels.delete(id);
-        entries.set(new Map(panels));
+        this.panels.delete(id);
+        this.state.set(new Map(this.panels));
       };
-    },
-  };
-}
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    slots: ReturnType<typeof createSlots>;
+    });
   }
 }
-export function slotService(ctx: Context) {
-  ctx.provide('slots', createSlots());
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    slots: SlotService;
+  }
 }

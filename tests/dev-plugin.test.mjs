@@ -1,10 +1,52 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { startGateway } from '../src/host/gateway.ts';
 import { clientEntryPath, snapshotPath } from '../src/shared/protocol.ts';
+
+async function writeDevPackage(
+  directory,
+  { id, version = '1.0.0', requires, clientSource },
+) {
+  await mkdir(join(directory, 'dist'), { recursive: true });
+  await writeFile(
+    join(directory, 'package.json'),
+    JSON.stringify({
+      name: `kem-${id}`,
+      version,
+      author: 'tester',
+      kem: {
+        id,
+        apiVersion: 1,
+        host: './host.mjs',
+        category: 'development',
+        tags: ['Dev'],
+        client: {
+          root: './dist',
+          entry: './client.js',
+          label: `Dev ${id}`,
+          ...(requires && { requires }),
+        },
+      },
+    }),
+  );
+  await writeFile(
+    join(directory, 'host.mjs'),
+    'export default { apply() {} };',
+  );
+  await writeFile(join(directory, 'dist', 'client.js'), clientSource);
+}
+
+async function withDevEnvironment(t, directories) {
+  const previous = process.env.KEM_DEV_PLUGIN;
+  process.env.KEM_DEV_PLUGIN = directories.join(delimiter);
+  t.after(() => {
+    if (previous === undefined) delete process.env.KEM_DEV_PLUGIN;
+    else process.env.KEM_DEV_PLUGIN = previous;
+  });
+}
 
 async function waitForRevision(read, id, previous, timeout = 5000) {
   const deadline = Date.now() + timeout;
@@ -105,4 +147,88 @@ test('KEM_DEV_PLUGIN serves a built client directory and reloads it on change', 
   const changedUrl = gateway.connection.endpoint + (await changed.json()).path;
   assert.equal(await (await fetch(changedUrl)).text(), secondSource);
   assert.equal((await fetch(url)).status, 404);
+});
+
+test('KEM_DEV_PLUGIN loads multiple directories and reloads each client independently', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kem-dev-multi-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const player = join(root, 'player');
+  const lyrics = join(root, 'lyrics');
+  await writeDevPackage(player, {
+    id: 'dev-player',
+    clientSource: 'export default () => {};',
+  });
+  await writeDevPackage(lyrics, {
+    id: 'dev-lyrics',
+    version: '0.1.0',
+    requires: ['dev-player'],
+    clientSource: 'export default () => 1;',
+  });
+  await withDevEnvironment(t, [player, lyrics]);
+
+  const gateway = await startGateway('null', join(root, 'profile.json'));
+  t.after(() => gateway.close());
+  const headers = { Authorization: 'Bearer ' + gateway.connection.token };
+  const get = (path) => fetch(gateway.connection.endpoint + path, { headers });
+  const runtime = async () => (await get(snapshotPath)).json();
+
+  const snapshot = await runtime();
+  assert.deepEqual(
+    snapshot.plugins
+      .filter((row) => row.source === 'dev')
+      .map((row) => row.id)
+      .sort(),
+    ['dev-lyrics', 'dev-player'],
+  );
+  const order = snapshot.clientGraph.entries.map((row) => row.id);
+  assert.ok(order.indexOf('dev-player') >= 0);
+  assert.ok(order.indexOf('dev-player') < order.indexOf('dev-lyrics'));
+
+  const playerRevision = snapshot.plugins.find((row) => row.id === 'dev-player')
+    .client.revision;
+  const lyricsRevision = snapshot.plugins.find((row) => row.id === 'dev-lyrics')
+    .client.revision;
+
+  await writeFile(join(player, 'dist', 'client.js'), 'export default () => 2;');
+  const afterPlayer = await waitForRevision(
+    runtime,
+    'dev-player',
+    playerRevision,
+  );
+  assert.equal(
+    afterPlayer.plugins.find((row) => row.id === 'dev-lyrics').client.revision,
+    lyricsRevision,
+  );
+
+  await writeFile(join(lyrics, 'dist', 'client.js'), 'export default () => 3;');
+  const afterLyrics = await waitForRevision(
+    runtime,
+    'dev-lyrics',
+    lyricsRevision,
+  );
+  assert.notEqual(
+    afterLyrics.plugins.find((row) => row.id === 'dev-lyrics').client.revision,
+    lyricsRevision,
+  );
+});
+
+test('duplicate dev plugin ids are rejected before boot', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kem-dev-duplicate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const first = join(root, 'first');
+  const second = join(root, 'second');
+  await writeDevPackage(first, {
+    id: 'dev-duplicate',
+    clientSource: 'export default () => {};',
+  });
+  await writeDevPackage(second, {
+    id: 'dev-duplicate',
+    clientSource: 'export default () => {};',
+  });
+  await withDevEnvironment(t, [first, second]);
+
+  await assert.rejects(
+    startGateway('null', join(root, 'profile.json')),
+    /Duplicate dev plugin id: dev-duplicate/,
+  );
 });

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { Dialog } from 'bits-ui';
   import { Menu, Portal, Tabs } from '@skeletonlabs/skeleton-svelte';
   import Database from '@lucide/svelte/icons/database';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
@@ -166,29 +167,27 @@
           </Menu>
         </div>
       </header>
-      {#if localFile}
-        <dialog class="dialog preset-filled-surface-100-900 animate-dialog [--dialog-width:min(28rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto wrap-anywhere"
-          aria-labelledby="local-install-title" aria-describedby="local-install-warning" closedby="any"
-          {@attach dialog => { dialog.showModal(); }} onclose={() => localFile = undefined}>
-          <header class="flex items-center justify-between gap-3">
-            <h2 id="local-install-title" class="h3">安装本地插件</h2>
-            <button class="icon-button" type="button" aria-label="关闭" title="关闭"
-              onclick={event => event.currentTarget.closest('dialog')?.close()}>
-              <X size={16} strokeWidth={1.5} aria-hidden="true" />
-            </button>
-          </header>
-          <article>
-            <p>安装 <strong>{localFile.name}</strong>？插件将在本机运行代码，请确认你信任其来源。</p>
-            <p id="local-install-warning">插件会以当前用户的权限运行 Node.js 代码，可以访问该用户可访问的文件和系统资源。</p>
-          </article>
-          <footer class="flex flex-wrap justify-end gap-2">
-            <form method="dialog">
-              <button class="btn preset-tonal" type="submit">取消</button>
-            </form>
-            <button class="btn preset-filled-primary" type="button" disabled={busy} onclick={importFile}>确认安装</button>
-          </footer>
-        </dialog>
-      {/if}
+      <Dialog.Root open={!!localFile} onOpenChange={(open) => { if (!open) localFile = undefined; }}>
+        <Dialog.Portal>
+          <Dialog.Overlay class="fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+          <Dialog.Content class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-auto rounded-xl border border-[var(--line)] bg-[var(--panel-bg)] p-5 shadow-2xl transition-[opacity,transform] duration-150 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0">
+            <div class="flex items-center justify-between gap-3">
+              <Dialog.Title class="text-base font-semibold">安装本地插件</Dialog.Title>
+              <Dialog.Close class="grid size-7 place-items-center rounded-lg text-[var(--muted)] hover:bg-[light-dark(var(--color-surface-200),var(--color-surface-800))] hover:text-[var(--accent)]" aria-label="关闭" title="关闭">
+                <X size={16} strokeWidth={1.5} aria-hidden="true" />
+              </Dialog.Close>
+            </div>
+            <Dialog.Description class="flex flex-col gap-2 text-sm">
+              <p>安装 <strong>{localFile?.name}</strong>？插件将在本机运行代码，请确认你信任其来源。</p>
+              <p class="text-[var(--muted)]">插件会以当前用户的权限运行 Node.js 代码，可以访问该用户可访问的文件和系统资源。</p>
+            </Dialog.Description>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Dialog.Close class="inline-flex items-center justify-center rounded-lg border border-[var(--line)] px-3 py-1.5 text-sm hover:bg-[light-dark(var(--color-surface-200),var(--color-surface-800))]">取消</Dialog.Close>
+              <button class="inline-flex items-center justify-center rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-[light-dark(var(--color-surface-50),var(--color-surface-950))] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45" type="button" disabled={busy} onclick={importFile}>确认安装</button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <PluginSearchInput
         bind:value={query}
         activeFilters={parsedQuery.filters}
@@ -212,7 +211,7 @@
               <button class="plugin-card" aria-current={selected?.id === plugin.id ? 'true' : undefined} onclick={() => selectedId = plugin.id}>
                 <span class="card-title">
                   <strong>{plugin.id}</strong>
-                  <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError}>{stateLabel(plugin)}</span>
+                  <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError && !plugin.clientPending}>{stateLabel(plugin)}</span>
                 </span>
                 <span class="card-source">{sourceLabel(plugin)} · {categoryLabel(plugin.metadata?.category ?? 'other')}</span>
                 <span class="card-desc">{description(plugin)}</span>
@@ -289,7 +288,7 @@
             <header class="detail-header">
               <div class="detail-title">
                 <h3>{plugin.id}</h3>
-                <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError}>{stateLabel(plugin)}</span>
+                <span class="badge" data-active={plugin.state === 'active' && !plugin.clientError && !plugin.clientPending}>{stateLabel(plugin)}</span>
               </div>
               <code class="id-chip">{plugin.id}</code>
             </header>
@@ -392,26 +391,24 @@
   <MarketInstallDialog item={confirmation} source={browser.source} {busy} installed={browser.installedVersion(confirmation.id)} onInstall={installFromMarket} onDismiss={() => confirmation = undefined} />
 {/if}
 
-{#if sourcesOpen}
-  <dialog class="dialog preset-filled-surface-100-900 animate-dialog [--dialog-width:min(32rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto wrap-anywhere"
-    aria-labelledby="sources-title" closedby="any"
-    {@attach dialog => { dialog.showModal(); }}
-    onclose={() => sourcesOpen = false}>
-    <header class="sources-header">
-      <h2 id="sources-title" class="h3">管理索引源</h2>
-      <button class="icon-button" type="button" aria-label="关闭" title="关闭"
-        onclick={event => event.currentTarget.closest('dialog')?.close()}>
-        <X size={16} strokeWidth={1.5} aria-hidden="true" />
-      </button>
-    </header>
-    <MarketSources {market} open={sourcesOpen} onchange={sources => browser.adoptSources(sources)} />
-    <footer class="flex justify-end">
-      <form method="dialog">
-        <button class="btn preset-tonal" type="submit">关闭</button>
-      </form>
-    </footer>
-  </dialog>
-{/if}
+<Dialog.Root bind:open={sourcesOpen}>
+  <Dialog.Portal>
+    <Dialog.Overlay class="fixed inset-0 z-50 bg-black/50 transition-opacity duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
+    <Dialog.Content class="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-auto rounded-xl border border-[var(--line)] bg-[var(--panel-bg)] p-5 shadow-2xl transition-[opacity,transform] duration-150 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0">
+      <div class="flex items-center justify-between gap-3">
+        <Dialog.Title class="text-base font-semibold">管理索引源</Dialog.Title>
+        <Dialog.Close class="grid size-7 place-items-center rounded-lg text-[var(--muted)] hover:bg-[light-dark(var(--color-surface-200),var(--color-surface-800))] hover:text-[var(--accent)]" aria-label="关闭" title="关闭">
+          <X size={16} strokeWidth={1.5} aria-hidden="true" />
+        </Dialog.Close>
+      </div>
+      <Dialog.Description class="sr-only">管理插件市场索引源</Dialog.Description>
+      <MarketSources {market} open={sourcesOpen} onchange={sources => browser.adoptSources(sources)} />
+      <div class="flex justify-end">
+        <Dialog.Close class="inline-flex items-center justify-center rounded-lg border border-[var(--line)] px-3 py-1.5 text-sm hover:bg-[light-dark(var(--color-surface-200),var(--color-surface-800))]">关闭</Dialog.Close>
+      </div>
+    </Dialog.Content>
+  </Dialog.Portal>
+</Dialog.Root>
 
 <style>
   .shell { display: grid; grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
@@ -464,6 +461,5 @@
   .chips { display: flex; flex-wrap: wrap; gap: .35rem; }
   .chip { padding: .2rem .55rem; border-radius: .4rem; background: light-dark(var(--color-surface-200), var(--color-surface-800)); color: var(--muted); font-size: .72rem; }
   .detail-actions { display: flex; align-items: center; gap: .65rem; padding-top: .9rem; border-top: 1px solid var(--line); font-size: .8rem; }
-  .sources-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
   @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } }
 </style>

@@ -147,3 +147,86 @@ test('an autonomous Cordis transition publishes a new committed client graph wit
   );
   assert.equal(host.snapshot().revision, frames.at(-1).revision);
 });
+
+test('a service-only client waits across snapshots, rebinds to a different provider and releases its UI', async (t) => {
+  const { SlotService } = await import('../src/client/slots.ts');
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  await root.plugin(SlotService);
+  const events = [];
+  const panel = () => {};
+  const load = async (id) =>
+    id === 'consumer'
+      ? {
+          inject: ['sound', 'slots'],
+          apply(ctx) {
+            events.push(ctx.sound);
+            ctx.slots.register('consumer', panel);
+            ctx.effect(() => () => {
+              events.push('release');
+            });
+          },
+        }
+      : (ctx) => {
+          ctx.provide('sound', id);
+        };
+  const sync = createClientPlugins(root, {}, load);
+  const consumer = entry('consumer');
+  const pending = await sync(snapshot('host', 1, [consumer]));
+  assert.equal(pending.plugins[0].clientPending, true);
+  assert.deepEqual(events, []);
+  const active = await sync(snapshot('host', 2, [consumer, entry('alpha')]));
+  assert.equal(active.plugins[0].clientPending, undefined);
+  let panels;
+  const stop = root.slots.entries.subscribe((value) => (panels = value));
+  t.after(stop);
+  assert.equal(panels.get('consumer'), panel);
+  await sync(snapshot('host', 3, [consumer, entry('beta')]));
+  assert.deepEqual(events, ['alpha', 'release', 'beta']);
+  assert.equal(panels.size, 1);
+  await sync(snapshot('host', 4, []));
+  assert.equal(panels.size, 0);
+  assert.deepEqual(events, ['alpha', 'release', 'beta', 'release']);
+});
+
+test('explicit module edges follow an indirectly suspended Fiber and await its async reactivation', async (t) => {
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  let starts = 0;
+  let stops = 0;
+  const sync = createClientPlugins(ctx, {}, async (id) => {
+    if (id === 'provider')
+      return (child) => {
+        child.provide('backend', {});
+      };
+    if (id === 'facade')
+      return {
+        inject: ['backend'],
+        async apply() {
+          await new Promise((resolve) => setImmediate(resolve));
+        },
+      };
+    return (child) => {
+      starts++;
+      child.effect(() => () => {
+        stops++;
+      });
+    };
+  });
+  const rows = [entry('facade'), entry('panel', ['facade'])];
+  for (const [revision, provider, expected] of [
+    [1, true, [1, 0]],
+    [2, false, [1, 1]],
+    [3, true, [2, 1]],
+  ]) {
+    const state = await sync(
+      snapshot(
+        'host',
+        revision,
+        provider ? [...rows, entry('provider')] : rows,
+      ),
+    );
+    assert.equal(Boolean(state.plugins[1].clientPending), !provider);
+    assert.deepEqual([starts, stops], expected);
+  }
+});

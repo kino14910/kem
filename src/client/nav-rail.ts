@@ -1,15 +1,15 @@
 import { Context, Service, type Fiber } from '@deepseek-ai/cordis';
-import type { LucideIcon } from '@lucide/svelte';
+import type { RuntimeSnapshot } from '../shared/protocol.ts';
 import type { Component } from 'svelte';
 import { get, writable } from 'svelte/store';
 
 export interface RailItem {
   id: string;
   label: string;
-  icon?: LucideIcon;
+  icon?: Component<{ size?: number }>;
   placement?: 'main' | 'footer';
   panelId?: string;
-  view?: Component;
+  view?: Component | Component<{ snapshot: RuntimeSnapshot | null }>;
 }
 interface RailState {
   items: RailItem[];

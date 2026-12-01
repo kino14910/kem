@@ -104,6 +104,7 @@ export function pluginFilterChips(input: string): PluginFilterChip[] {
 }
 
 export function stateLabel(plugin: PluginInfo) {
+  if (plugin.clientPending) return '界面等待依赖';
   return plugin.clientError ? '界面失败' : labels[plugin.state];
 }
 

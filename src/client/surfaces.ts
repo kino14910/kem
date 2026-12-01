@@ -9,8 +9,6 @@ export type SurfaceComponent = Component<{ snapshot: RuntimeSnapshot | null }>;
 export interface SurfaceContribution {
   id: string;
   component: SurfaceComponent;
-  owner: Fiber;
-  dispose: () => Promise<void>;
 }
 
 type SurfaceState = Record<SurfaceName, SurfaceContribution[]>;
@@ -21,7 +19,10 @@ const empty = (): SurfaceState => ({ footer: [], sidebar: [] });
 export class SurfaceService extends Service {
   private readonly state = writable<SurfaceState>(empty());
   readonly subscribe = this.state.subscribe;
-  private readonly registrations = new Map<string, SurfaceContribution>();
+  private readonly registrations = new Map<
+    string,
+    { owner: Fiber; dispose: () => Promise<void> }
+  >();
 
   constructor(ctx: Context) {
     super(ctx, 'surfaces');
@@ -37,15 +38,13 @@ export class SurfaceService extends Service {
       this.registrations.delete(key);
       this.state.update((state) => ({
         ...state,
-        [name]: state[name].filter(
-          (entry) => entry.owner !== owner || entry.id !== id,
-        ),
+        [name]: state[name].filter((entry) => entry.id !== id),
       }));
     });
-    this.registrations.set(key, { id, component, owner, dispose });
+    this.registrations.set(key, { owner, dispose });
     this.state.update((state) => ({
       ...state,
-      [name]: [...state[name], { id, component, owner, dispose }],
+      [name]: [...state[name], { id, component }],
     }));
     return dispose;
   }

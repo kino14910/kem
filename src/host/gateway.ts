@@ -1,3 +1,8 @@
+import { readBody, RequestError } from './request-body.ts';
+import {
+  isPluginSettingKey,
+  normalizePluginSettingValue,
+} from '../shared/plugin-settings.ts';
 import { clientGrants } from './client-grants.ts';
 import type { BundledPlugin } from '../sdk/manifest.ts';
 import { createServer, type ServerResponse } from 'node:http';
@@ -7,9 +12,12 @@ import {
   clientResourcePrefix,
   entryPath,
   eventsPath,
+  shortcutTriggerPath,
   snapshotPath,
+  pluginSettingPath,
   type RuntimeSnapshot,
 } from '../shared/protocol.ts';
+import { isShortcutKey, type ShortcutScope } from '../shared/shortcuts.ts';
 import { createCatalog } from './market-catalog.ts';
 import { createMarketRoutes } from './market-routes.ts';
 import { bootHost, type HostOptions } from './runtime.ts';
@@ -173,7 +181,9 @@ export async function startGateway(
     if (req.headers.authorization !== `Bearer ${token}`) return send(401);
     if (req.url === clientEntryPath || req.url?.startsWith('/api/market/'))
       return market(req, res, send);
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
+    if (!url || url.origin !== 'http://127.0.0.1')
+      return send(400, { error: 'Invalid request target' });
     try {
       if (req.method === 'GET' && url.pathname === eventsPath)
         return streamRuntime(res);
@@ -198,6 +208,28 @@ export async function startGateway(
         return send(200, snapshot);
       }
       if (req.method === 'POST') {
+        if (url.pathname === pluginSettingPath) {
+          const { key, value } = await readBody(req);
+          if (!isPluginSettingKey(key))
+            return send(400, { error: 'Invalid setting key' });
+          const schema = runtime
+            .snapshot()
+            .plugins.find((plugin) => plugin.id === key.split('.')[0])
+            ?.configuration?.[key];
+          const normalized =
+            schema && normalizePluginSettingValue(schema, value);
+          if (normalized === undefined)
+            return send(400, { error: 'Unknown setting or invalid value' });
+          await runtime.updatePluginSetting(key, normalized);
+          return send(200, { ok: true });
+        }
+        if (url.pathname === shortcutTriggerPath) {
+          const key = url.searchParams.get('key') ?? '';
+          if (!isShortcutKey(key))
+            return send(400, { error: 'Invalid shortcut key' });
+          const result = await runtime.triggerShortcut(key, 'app');
+          return send(result.ok ? 200 : 409, result);
+        }
         for (const { id } of runtime.snapshot().plugins) {
           for (const enabled of [true, false]) {
             if (req.url === entryPath(id, enabled))
@@ -207,6 +239,10 @@ export async function startGateway(
       }
       send(404);
     } catch (error) {
+      if (error instanceof RequestError) {
+        if (error.status === 413) res.setHeader('Connection', 'close');
+        return send(error.status, { error: error.message });
+      }
       console.error(error);
       send(500, { error: 'Plugin operation failed' });
     }
@@ -240,6 +276,9 @@ export async function startGateway(
     return {
       connection: { endpoint: `http://127.0.0.1:${address.port}`, token },
       refreshPluginSettings: () => runtime.refreshPluginSettings(),
+      refreshShortcutSettings: () => runtime.refreshShortcutSettings(),
+      triggerShortcut: (key: string, scope: ShortcutScope = 'global') =>
+        runtime.triggerShortcut(key, scope),
       close: () => (closing ??= shutdown()),
     };
   } catch (error) {
