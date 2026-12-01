@@ -4,7 +4,9 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { getContext, onMount } from 'svelte';
+  import { readable } from 'svelte/store';
+  import type { Context } from '@deepseek-ai/cordis';
   import Moon from '@lucide/svelte/icons/moon';
   import Sun from '@lucide/svelte/icons/sun';
   import {
@@ -15,13 +17,24 @@
   } from '../shared/appearance';
   import type { RuntimeSnapshot } from '../shared/protocol';
   import { applyAppearance, resolveTheme, themes } from './appearance';
+  import { windowContext } from '../sdk/window';
+  import type { BoundSetting, SettingBindingsService } from './setting-bindings';
   import DevPluginSettings from './DevPluginSettings.svelte';
   import PluginSettings from './PluginSettings.svelte';
   import ProxySettings from './ProxySettings.svelte';
+  import ShortcutSettings from './ShortcutSettings.svelte';
   import WorkbenchSelect from './WorkbenchSelect.svelte';
   import WorkbenchSwitch from './WorkbenchSwitch.svelte';
 
   let { snapshot = null }: { snapshot?: RuntimeSnapshot | null } = $props();
+
+  const windowHost = getContext<Context | undefined>(windowContext);
+  const settingBindings = windowHost?.get?.(
+    'settingBindings',
+    false,
+  ) as SettingBindingsService | undefined;
+  const boundSettings = settingBindings ?? readable<ReadonlyMap<string, BoundSetting>>(new Map());
+
 
   const maxFontFamilyLength = 200;
   const themeItems = themes.map((name) => ({ value: name, label: name }));
@@ -172,5 +185,6 @@
   {/if}
 </section>
 <ProxySettings />
-<PluginSettings plugins={snapshot?.plugins ?? []} />
+<ShortcutSettings {snapshot} />
+<PluginSettings writeSetting={(key, value) => windowHost!.desktop.setSetting(key, value)} plugins={snapshot?.plugins ?? []} bindings={$boundSettings} />
 <DevPluginSettings />

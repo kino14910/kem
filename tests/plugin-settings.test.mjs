@@ -230,3 +230,44 @@ test('main settings service owns writes, keeps leftovers, and rejects unsafe key
   const unchanged = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(unchanged['workbench.darkMode'], true);
 });
+
+test('Renderer setting requests validate the active manifest, wait for persistence and publish only committed values', async (t) => {
+  const { startGateway } = await import('../src/host/gateway.ts');
+  const { pluginSettingPath } = await import('../src/shared/protocol.ts');
+  let fail = false;
+  const writes = [];
+  const gateway = await startGateway('null', undefined, bundled(), {
+    persistPluginSetting(key, value) {
+      if (fail) throw Error('write unavailable');
+      writes.push([key, value]);
+    },
+  });
+  t.after(() => gateway.close());
+  const { endpoint, token } = gateway.connection;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+  const write = (key, value) =>
+    fetch(endpoint + pluginSettingPath, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ key, value }),
+    });
+  assert.equal((await write('local-player.missing', true)).status, 400);
+  assert.equal((await write('local-player.volume', 101)).status, 400);
+  assert.deepEqual(writes, []);
+  assert.equal((await write('local-player.volume', 91)).status, 200);
+  fail = true;
+  assert.equal((await write('local-player.volume', 89)).status, 500);
+  const snapshot = await (
+    await fetch(endpoint + '/api/runtime', { headers })
+  ).json();
+  assert.equal(
+    snapshot.plugins.find((p) => p.id === 'local-player').settings[
+      'local-player.volume'
+    ],
+    91,
+  );
+  assert.deepEqual(writes, [['local-player.volume', 91]]);
+});
