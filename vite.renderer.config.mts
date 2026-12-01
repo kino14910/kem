@@ -1,6 +1,10 @@
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
 
 const shared = [
   'svelte',
@@ -71,4 +75,13 @@ export default defineConfig({
   optimizeDeps: { include: shared },
   plugins: [svelte(), tailwindcss(), platformImportMap()],
   resolve: { dedupe: ['svelte', '@deepseek-ai/cordis'] },
+  build: {
+    rollupOptions: {
+      input: {
+        index: resolve(root, 'index.html'),
+        'tray-player': resolve(root, 'tray-player.html'),
+        caption: resolve(root, 'caption.html'),
+      },
+    },
+  },
 });

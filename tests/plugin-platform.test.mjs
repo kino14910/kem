@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { bootHost } from '../src/host/runtime.ts';
 import { createClientPlugins } from '../src/client/plugins.ts';
-import { validateMenu } from '../src/shared/contributions.ts';
 
 const active = (id) => ({ id, source: 'builtin', state: 'active' });
 const snapshot = (...plugins) => ({
@@ -93,38 +92,65 @@ test('client errors leave other plugins available; suspend and reactivate releas
   assert.deepEqual(events, ['start', 'stop', 'start', 'stop']);
 });
 
-test('menu accepts scoped action data only, rejects duplicate IDs and malformed labels', () => {
-  assert.deepEqual(
-    validateMenu([{ id: 'play', label: 'Play', enabled: false, role: 'quit' }]),
-    [{ id: 'play', label: 'Play', enabled: false }],
-  );
-  for (const menu of [
-    null,
-    [{ id: 'x', label: '' }],
-    [
-      { id: 'x', label: 'A' },
-      { id: 'x', label: 'B' },
-    ],
-    [{ id: 'x', label: 'A', enabled: 'yes' }],
-  ])
-    assert.throws(() => validateMenu(menu));
-});
-
-test('desktop action delivery is scoped and a late open is closed on disposal', async (t) => {
-  const { useDesktop } = await import('../src/sdk/desktop.ts');
-  const listeners = new Set(),
-    closed = [],
-    actions = [];
-  let counter = 0,
-    finish;
+test('desktop caption scopes bind to the plugin fiber and close once', async (t) => {
+  const { DesktopService } = await import('../src/sdk/desktop.ts');
+  const calls = [];
+  let counter = 0;
   const bridge = {
     open: async () => `scope-${++counter}`,
-    close: async (key) => {
-      closed.push(key);
+    caption: async (key, text) => calls.push(['caption', key, text]),
+    close: async (key) => calls.push(['close', key]),
+  };
+  const prev = globalThis.window;
+  globalThis.window = { kemDesktop: { contributions: bridge } };
+  t.after(() => {
+    if (prev === undefined) delete globalThis.window;
+    else globalThis.window = prev;
+  });
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(DesktopService);
+  const plugin = ctx.plugin({
+    inject: ['desktop'],
+    async apply(child) {
+      const caption = await child.desktop.openCaption();
+      await caption.set('当前曲目');
+      await caption.set({
+        layout: 'split',
+        lines: [{ text: '当前' }, { text: '下一句', dim: true, smaller: true }],
+      });
     },
-    onAction: (callback) => {
-      listeners.add(callback);
-      return () => listeners.delete(callback);
+  });
+  await plugin.await();
+  await plugin.dispose();
+  assert.deepEqual(calls, [
+    ['caption', 'scope-1', '当前曲目'],
+    [
+      'caption',
+      'scope-1',
+      {
+        layout: 'split',
+        lines: [{ text: '当前' }, { text: '下一句', dim: true, smaller: true }],
+      },
+    ],
+    ['close', 'scope-1'],
+  ]);
+});
+
+test('caption actions are scoped, validated and released with the handle', async (t) => {
+  const { DesktopService } = await import('../src/sdk/desktop.ts');
+  let emit;
+  let unsubscribed = 0;
+  const bridge = {
+    open: async () => 'scope-1',
+    caption: async () => {},
+    close: async () => {},
+    onAction(listener) {
+      emit = listener;
+      return () => {
+        emit = undefined;
+        unsubscribed++;
+      };
     },
   };
   const prev = globalThis.window;
@@ -134,31 +160,60 @@ test('desktop action delivery is scoped and a late open is closed on disposal', 
     else globalThis.window = prev;
   });
   const ctx = new Context();
-  const a = ctx.plugin((c) => {
-    void useDesktop(c, (id) => actions.push('a:' + id));
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(DesktopService);
+  const actions = [];
+  const plugin = ctx.plugin({
+    inject: ['desktop'],
+    async apply(child) {
+      const caption = await child.desktop.openCaption();
+      const stop = caption.onAction((action) => actions.push(action));
+      emit('other-scope', { type: 'close' });
+      emit('scope-1', { type: 'line-mode', dual: true });
+      assert.equal(typeof stop, 'function');
+    },
   });
-  const b = ctx.plugin((c) => {
-    void useDesktop(c, (id) => actions.push('b:' + id));
+  await plugin.await();
+  assert.deepEqual(actions, [{ type: 'line-mode', dual: true }]);
+  await plugin.dispose();
+  assert.equal(emit, undefined);
+  assert.equal(unsubscribed, 1);
+});
+
+test('a late desktop open is closed when the plugin unloads first', async (t) => {
+  const { DesktopService } = await import('../src/sdk/desktop.ts');
+  const closed = [];
+  let finish;
+  const bridge = {
+    open: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    caption: async () => {},
+    close: async (key) => {
+      closed.push(key);
+    },
+  };
+  const prev = globalThis.window;
+  globalThis.window = { kemDesktop: { contributions: bridge } };
+  t.after(() => {
+    if (prev === undefined) delete globalThis.window;
+    else globalThis.window = prev;
   });
-  await Promise.all([a.await(), b.await()]);
-  for (const notify of listeners) notify('scope-2', 'next');
-  assert.deepEqual(actions, ['b:next']);
-  await a.dispose();
-  assert.equal(listeners.size, 1);
-  bridge.open = () =>
-    new Promise((resolve) => {
-      finish = resolve;
-    });
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
   let opening;
-  const c = ctx.plugin((child) => {
-    opening = useDesktop(child, () => {});
+  await ctx.plugin(DesktopService);
+  const plugin = ctx.plugin({
+    inject: ['desktop'],
+    apply(child) {
+      opening = child.desktop.openCaption();
+    },
   });
-  await c.await();
-  const stopped = c.dispose();
+  await plugin.await();
+  const stopped = plugin.dispose();
   finish('late');
-  await assert.rejects(opening, /unloaded/);
+  await assert.rejects(opening, /closed/);
   await stopped;
-  await ctx.fiber.dispose();
-  assert.deepEqual(closed, ['scope-1', 'late', 'scope-2']);
-  assert.equal(listeners.size, 0);
+  assert.deepEqual(closed, ['late']);
 });

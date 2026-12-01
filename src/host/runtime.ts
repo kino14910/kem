@@ -1,6 +1,7 @@
 import { clientRegistry } from './client-graph.ts';
 import {
-  readDevPlugin,
+  parseDevPluginDirectories,
+  readDevPlugins,
   reloadDevClient,
   watchDevPlugin,
 } from './dev-plugin.ts';
@@ -14,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { assertMarketOwnership, loadMarketEntries } from './profile.ts';
 import {
+  ConfigurationService,
   createConfigurationStore,
   readStoredPluginSettings,
 } from './configuration.ts';
@@ -56,6 +58,14 @@ import {
   parsePluginMetadata,
   type PluginMetadata,
 } from '../shared/plugin-metadata.ts';
+import { ShortcutService, type ShortcutBridge } from './shortcuts.ts';
+import { readStoredShortcutSettings } from './shortcut-store.ts';
+import {
+  defaultShortcutSettings,
+  type GlobalShortcutRequest,
+  type GlobalShortcutResult,
+  type ShortcutScope,
+} from '../shared/shortcuts.ts';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -190,6 +200,16 @@ export interface HostOptions {
     key: string,
     value: PluginSettingValue,
   ) => void | Promise<void>;
+  /** Ask Main to update the Electron globalShortcut registrations. */
+  applyGlobalShortcuts?: (
+    items: GlobalShortcutRequest[],
+  ) => Promise<GlobalShortcutResult[]>;
+  /** Ask Main to persist one user shortcut override. */
+  persistShortcutBinding?: (
+    key: string,
+    scope: ShortcutScope,
+    accelerator: string | null,
+  ) => Promise<void>;
 }
 
 export async function bootHost(
@@ -201,8 +221,11 @@ export async function bootHost(
   const bootId = randomUUID();
   let revision = 1;
   const listeners = new Set<(snapshot: RuntimeSnapshot) => void>();
-  const { plugins: builtins, rows: builtinRows, metadata: builtinMetadata } =
-    builtinLayers(bundled);
+  const {
+    plugins: builtins,
+    rows: builtinRows,
+    metadata: builtinMetadata,
+  } = builtinLayers(bundled);
   const configurations = new Map<string, PluginConfiguration>();
   for (const [id, manifest] of Object.entries(bundled)) {
     if (manifest.configuration === undefined) continue;
@@ -213,10 +236,16 @@ export async function bootHost(
   }
   const builtinIds = builtinRows.map(({ id }) => id);
   const root = profileFile && marketRoot(profileFile);
-  const devDirectory = process.env.KEM_DEV_PLUGIN?.trim();
-  const dev = devDirectory ? await readDevPlugin(devDirectory) : undefined;
-  if (dev && Object.hasOwn(builtins, dev.id))
-    throw new Error(`Dev plugin ${dev.id} conflicts with a builtin plugin`);
+  const devs = new Map(
+    (
+      await readDevPlugins(
+        parseDevPluginDirectories(process.env.KEM_DEV_PLUGIN),
+      )
+    ).map((dev) => [dev.id, dev] as const),
+  );
+  for (const dev of devs.values())
+    if (Object.hasOwn(builtins, dev.id))
+      throw new Error(`Dev plugin ${dev.id} conflicts with a builtin plugin`);
   let source: CompositionSource = await readComposition(
     profileFile,
     builtinIds,
@@ -224,7 +253,7 @@ export async function bootHost(
   let inventory = root ? await readMarketInventory(root) : [];
   // A dev directory replaces an installed package with the same ID until the
   // environment variable is removed.
-  if (dev) inventory = inventory.filter(({ id }) => id !== dev.id);
+  if (devs.size) inventory = inventory.filter(({ id }) => !devs.has(id));
   const profileComposition = resolveComposition(builtinRows, [], source);
   assertComposition(profileComposition, source.file);
   const managed = root
@@ -233,7 +262,7 @@ export async function bootHost(
   for (const { entry, configuration } of managed)
     if (configuration) configurations.set(entry.id, configuration);
   let marketRows = marketRowsFrom(managed, inventory);
-  if (dev)
+  for (const dev of devs.values())
     marketRows.push({
       id: dev.id,
       name: dev.entryName,
@@ -244,23 +273,22 @@ export async function bootHost(
   let composition = resolveComposition(builtinRows, marketRows, source);
   assertComposition(composition, source.file);
 
-  const marketMetadata = new Map<
-    string,
-    NonNullable<PluginInfo['metadata']>
-  >();
+  const marketMetadata = new Map<string, NonNullable<PluginInfo['metadata']>>();
   for (const { entry, metadata } of managed)
     marketMetadata.set(entry.id, metadata);
-  if (dev)
+  for (const dev of devs.values())
     marketMetadata.set(dev.id, { ...dev.plugin, version: dev.version });
   const clients = new Map(
     managed.map(({ entry, client }) => [entry.id, client]),
   );
-  if (dev?.client) clients.set(dev.id, dev.client);
-  if (dev?.configuration) configurations.set(dev.id, dev.configuration);
   const liveDirectories = new Map(
     inventory.map(({ id, directory }) => [id, directory]),
   );
-  if (dev) liveDirectories.set(dev.id, dev.directory);
+  for (const dev of devs.values()) {
+    if (dev.client) clients.set(dev.id, dev.client);
+    if (dev.configuration) configurations.set(dev.id, dev.configuration);
+    liveDirectories.set(dev.id, dev.directory);
+  }
   const settingsFile = profileFile
     ? join(dirname(profileFile), 'settings.json')
     : undefined;
@@ -269,19 +297,44 @@ export async function bootHost(
     (await readStoredPluginSettings(settingsFile)) ?? {},
     options.persistPluginSetting,
   );
+  const shortcutSettings =
+    (await readStoredShortcutSettings(settingsFile)) ??
+    defaultShortcutSettings();
   const ctx = new Context();
   try {
     // Plugin-initiated updates must reach committed snapshots too; the hook is
     // installed once the first snapshot exists.
-    let publishConfiguration: (() => void) | undefined;
-    const configurationService: PluginConfigurationService = {
-      ...configuration.service,
-      async update(key, value) {
-        await configuration.service.update(key, value);
-        publishConfiguration?.();
-      },
+    let serviceChangesReady = false;
+    new ConfigurationService(ctx, configuration, publishServiceChange);
+    const shortcutBridge: ShortcutBridge = {
+      applyGlobal:
+        options.applyGlobalShortcuts ??
+        (async (items) =>
+          items.map((item) => ({
+            ...item,
+            ok: false,
+            error: '全局快捷键服务不可用',
+          }))),
+      persistBinding:
+        options.persistShortcutBinding ??
+        (async () => {
+          throw new Error('快捷键设置服务不可用');
+        }),
     };
-    ctx.provide('configuration', configurationService);
+    await ctx.plugin(ShortcutService, {
+      settings: shortcutSettings,
+      bridge: shortcutBridge,
+      onChange: publishServiceChange,
+    });
+    const shortcuts = ctx.shortcuts;
+    shortcuts.registerKernel({
+      id: 'open-settings',
+      title: '打开设置',
+      description: '切换到 KEM 设置页',
+      defaultAccelerator: 'Ctrl+,',
+      allowGlobal: false,
+      configurable: true,
+    });
     await ctx.plugin(Loader, {
       baseUrl: profileFile && pathToFileURL(profileFile).href,
     });
@@ -289,6 +342,7 @@ export async function bootHost(
     Object.assign(loader.builtins, builtins);
     await loader.root.update(composition.rows.map(entryOptions));
     await loader.await();
+    await shortcuts.ready();
 
     function capture(): RuntimeSnapshot {
       const rows = new Map(composition.rows.map((row) => [row.id, row]));
@@ -306,21 +360,20 @@ export async function bootHost(
               }
             : marketMetadata.get(id);
         const client = clients.get(id)?.info;
-        const configurationSchema = configurations.get(id);
+        const configurationSchema = configuration.schemaFor(id);
         const settings = configurationSchema && configuration.valuesFor(id);
         return {
           id,
           entry: entry.options.name,
-          source:
-            dev?.id === id
-              ? 'dev'
-              : Object.hasOwn(builtins, id)
-                ? 'builtin'
-                : inventory.some(
-                      (pkg) => pkg.id === id && pkg.registry === LOCAL_OWNER,
-                    )
-                  ? 'local'
-                  : 'profile',
+          source: devs.has(id)
+            ? 'dev'
+            : Object.hasOwn(builtins, id)
+              ? 'builtin'
+              : inventory.some(
+                    (pkg) => pkg.id === id && pkg.registry === LOCAL_OWNER,
+                  )
+                ? 'local'
+                : 'profile',
           ...(manifest && { description: manifest.description }),
           ...(row && { bundle: row.bundle }),
           ...(row?.patched && { patched: true }),
@@ -343,6 +396,7 @@ export async function bootHost(
         plugins,
         clientGraph: clientGraph(plugins),
         report: ctx.get('report') ?? null,
+        shortcuts: shortcuts.snapshot(),
       };
     }
 
@@ -358,7 +412,6 @@ export async function bootHost(
         }
       }
     }
-    publishConfiguration = () => publish();
 
     function subscribe(listener: (snapshot: RuntimeSnapshot) => void) {
       listeners.add(listener);
@@ -369,8 +422,18 @@ export async function bootHost(
 
     // Apply profile changes and installs in the same order to the live Loader.
     let pending = Promise.resolve();
+    let mutating = false;
+    let closing = false;
+    let dirty = false;
     function serialize<T>(task: () => Promise<T>) {
-      const change = pending.then(task);
+      const change = pending.then(async () => {
+        mutating = true;
+        try {
+          return await task();
+        } finally {
+          mutating = false;
+        }
+      });
       pending = change.then(
         () => {},
         () => {},
@@ -381,11 +444,31 @@ export async function bootHost(
     /** Re-read the shared settings file after the main process writes it. */
     function refreshPluginSettings() {
       return serialize(async () => {
-        if (!settingsFile) return snapshot();
-        const stored = await readStoredPluginSettings(settingsFile);
-        if (stored && configuration.replace(stored)) publish();
+        if (
+          settingsFile &&
+          (await configuration.refresh(() =>
+            readStoredPluginSettings(settingsFile),
+          ))
+        )
+          publish();
         return snapshot();
       });
+    }
+
+    function refreshShortcutSettings() {
+      return serialize(async () => {
+        if (!settingsFile) return snapshot();
+        const stored = await readStoredShortcutSettings(settingsFile);
+        if (stored) shortcuts.applySettings(stored);
+        await shortcuts.ready();
+        const next = capture();
+        if (!isDeepStrictEqual(committed, next)) publish(next);
+        return snapshot();
+      });
+    }
+
+    function triggerShortcut(key: string, scope: ShortcutScope) {
+      return shortcuts.dispatch(key, scope);
     }
 
     function setEnabled(id: string, enabled: boolean) {
@@ -499,7 +582,10 @@ export async function bootHost(
             await withStagedMarketPackage(
               root,
               target,
-              async (pkg, { entry, metadata, client }) => {
+              async (
+                pkg,
+                { entry, metadata, client, configuration: schema },
+              ) => {
                 await checkOwnership();
                 const previous = installed && {
                   ...loader.resolve(target.id).options,
@@ -526,12 +612,19 @@ export async function bootHost(
                 if (!resolved || resolved.origin !== 'market')
                   throw new Error(`Missing resolved market plugin: ${pkg.id}`);
                 let replacing = false;
+                let schemaChange:
+                  | Awaited<ReturnType<typeof configuration.stageSchema>>
+                  | undefined;
                 try {
                   if (previous) {
                     await loader.update(target.id, { disabled: true });
                     loader.remove(target.id);
                   }
                   replacing = true;
+                  schemaChange = await configuration.stageSchema(
+                    pkg.id,
+                    schema,
+                  );
                   await loader.create(entryOptions(resolved));
                   await loader.await();
                   const active = loader.resolve(target.id);
@@ -553,12 +646,19 @@ export async function bootHost(
                   marketMetadata.set(pkg.id, metadata);
                   clients.set(pkg.id, client);
                   liveDirectories.set(pkg.id, pkg.directory);
-                  publish();
                 } catch (error) {
                   try {
                     if (replacing) {
-                      await loader.update(target.id, { disabled: true });
-                      loader.remove(target.id);
+                      try {
+                        if (
+                          [...loader.entries()].some(({ id }) => id === pkg.id)
+                        ) {
+                          await loader.update(pkg.id, { disabled: true });
+                          loader.remove(pkg.id);
+                        }
+                      } finally {
+                        schemaChange?.rollback();
+                      }
                       if (previous) await loader.create(previous);
                     } else if (previous) {
                       await loader.update(target.id, {
@@ -570,10 +670,13 @@ export async function bootHost(
                     throw new AggregateError(
                       [error, rollbackError],
                       `Could not restore plugin ${target.id}. Restart the host.`,
+                      { cause: rollbackError },
                     );
                   }
                   throw error;
                 }
+                schemaChange.commit();
+                publish();
               },
               preparedStage,
             );
@@ -592,7 +695,8 @@ export async function bootHost(
       revision: string,
       assetPath: string,
     ) {
-      if (dev && id === dev.id) {
+      const dev = devs.get(id);
+      if (dev) {
         return serialize(async () => {
           const client = clients.get(id);
           if (
@@ -657,11 +761,16 @@ export async function bootHost(
             source,
           );
           assertComposition(nextComposition, source.file);
+          let schemaChange:
+            | Awaited<ReturnType<typeof configuration.stageSchema>>
+            | undefined;
           try {
             await loader.update(id, { disabled: true });
             await loader.await();
+            schemaChange = await configuration.stageSchema(id, undefined);
             await commitMarketInventory(root, nextInventory);
           } catch (error) {
+            schemaChange?.rollback();
             await loader.update(id, { disabled: wasDisabled });
             await loader.await();
             throw error;
@@ -673,6 +782,7 @@ export async function bootHost(
           marketMetadata.delete(id);
           clients.delete(id);
           liveDirectories.delete(id);
+          schemaChange.commit();
           publish();
           // The inventory commit is the uninstall even if the OS still holds a file open.
           await removeMarketPackage(root, pkg).catch((error) =>
@@ -683,56 +793,59 @@ export async function bootHost(
       );
     }
 
-    // Cordis can suspend/activate a dependent outside a gateway mutation.
-    // Queue that invalidation *behind* the current install/toggle transaction:
-    // a temporary unload and a rolled-back candidate must not leak to windows.
-    let closing = false;
-    let dirty = false;
-    ctx.on(
-      'internal/status',
-      () => {
-        if (dirty || closing) return;
-        dirty = true;
-        void serialize(async () => {
-          try {
-            if (closing) return;
-            await loader.await();
-            const next = capture();
-            if (!isDeepStrictEqual(committed, next)) publish(next);
-          } finally {
-            dirty = false;
-          }
-        }).catch((error) =>
-          console.warn('Could not reconcile Host status', error),
-        );
-      },
-      { global: true },
-    );
+    function reconcile() {
+      if (dirty || closing) return;
+      dirty = true;
+      void serialize(async () => {
+        try {
+          if (closing) return;
+          await loader.await();
+          const next = capture();
+          if (!isDeepStrictEqual(committed, next)) publish(next);
+        } finally {
+          dirty = false;
+        }
+      }).catch((error) =>
+        console.warn('Could not reconcile Host status', error),
+      );
+    }
 
-    const stopWatching = dev
-      ? watchDevPlugin(dev, () => {
-          void serialize(async () => {
-            if (closing) return;
-            try {
-              let changed = false;
-              for (let attempt = 0; attempt < 3 && !changed; attempt++) {
-                try {
-                  changed = await reloadDevClient(dev);
-                } catch (error) {
-                  // A rebuild can be observed mid-write; retry the hash scan.
-                  if (attempt === 2) throw error;
-                  await new Promise((resolve) => setTimeout(resolve, 200));
-                }
+    // Queue invalidation behind Loader mutations to keep staged scopes private.
+    ctx.on('internal/status', reconcile, { global: true });
+    serviceChangesReady = true;
+    function publishServiceChange() {
+      if (!serviceChangesReady || closing) return;
+      if (mutating) reconcile();
+      else publish();
+    }
+
+    const stopWatching = [...devs.values()].map((dev) =>
+      watchDevPlugin(dev, () => {
+        void serialize(async () => {
+          if (closing) return;
+          try {
+            let changed = false;
+            for (let attempt = 0; attempt < 3 && !changed; attempt++) {
+              try {
+                changed = await reloadDevClient(dev);
+              } catch (error) {
+                // A rebuild can be observed mid-write; retry the hash scan.
+                if (attempt === 2) throw error;
+                await new Promise((resolve) => setTimeout(resolve, 200));
               }
-              if (!changed || !dev.client) return;
-              clients.set(dev.id, dev.client);
-              publish();
-            } catch (error) {
-              console.warn('Could not reload the dev plugin client', error);
             }
-          });
-        })
-      : undefined;
+            if (!changed || !dev.client) return;
+            clients.set(dev.id, dev.client);
+            publish();
+          } catch (error) {
+            console.warn(
+              `Could not reload the dev plugin client ${dev.id}`,
+              error,
+            );
+          }
+        });
+      }),
+    );
 
     return {
       snapshot,
@@ -744,13 +857,17 @@ export async function bootHost(
       marketInstalled,
       installMarket,
       installLocal: (archive: Buffer) => installPackage(archive),
+      updatePluginSetting: (key: string, value: PluginSettingValue) =>
+        ctx.configuration.update(key, value),
       refreshPluginSettings,
+      refreshShortcutSettings,
+      triggerShortcut,
       async dispose() {
         closing = true;
-        stopWatching?.();
+        for (const stop of stopWatching) stop();
         await pending;
         listeners.clear();
-        configuration.dispose();
+        await shortcuts.close();
         await ctx.fiber.dispose();
       },
     };

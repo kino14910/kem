@@ -50,7 +50,7 @@ test('native proxy preserves other settings, validates input, and rolls back a f
   assert.deepEqual(await proxy.get(), saved);
 });
 
-test('dev plugin directory persists without touching proxy settings', async () => {
+test('dev plugin directories persist without touching proxy settings', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'kem-dev-setting-'));
   const file = join(directory, 'settings.json');
   const session = {
@@ -59,26 +59,43 @@ test('dev plugin directory persists without touching proxy settings', async () =
   };
   const service = createProxyService(session, directory);
   await service.initialize();
-  assert.deepEqual(await service.getDevPlugin(), { directory: '' });
-  assert.deepEqual(await service.setDevPlugin('D:/projects/kem-local-player'), {
-    directory: 'D:/projects/kem-local-player',
-  });
+  assert.deepEqual(await service.getDevPlugin(), { directories: [] });
+  const directories = [
+    'D:/projects/kem-local-player',
+    'D:/projects/kem-local-player-lyrics',
+  ];
+  assert.deepEqual(await service.setDevPlugin(directories), { directories });
   const reopened = createProxyService(session, directory);
   await reopened.initialize();
-  assert.equal(
-    (await reopened.getDevPlugin()).directory,
-    'D:/projects/kem-local-player',
+  assert.deepEqual((await reopened.getDevPlugin()).directories, directories);
+  assert.deepEqual(
+    JSON.parse(await readFile(file, 'utf8'))['plugins.devDirectories'],
+    directories,
   );
-  assert.equal(
-    JSON.parse(await readFile(file, 'utf8'))['plugins.devDirectory'],
-    'D:/projects/kem-local-player',
-  );
-  await reopened.setDevPlugin('');
-  assert.equal(
-    JSON.parse(await readFile(file, 'utf8'))['plugins.devDirectory'],
-    undefined,
-  );
+  await reopened.setDevPlugin([]);
+  const cleared = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(cleared['plugins.devDirectories'], undefined);
+  assert.equal(cleared['plugins.devDirectory'], undefined);
   assert.equal((await reopened.get()).mode, 'system');
+});
+
+test('legacy single dev plugin directory migrates on read', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-dev-legacy-'));
+  await writeFile(
+    join(directory, 'settings.json'),
+    JSON.stringify({ 'plugins.devDirectory': 'D:/legacy-plugin' }),
+  );
+  const service = createProxyService(
+    {
+      setProxy: async () => {},
+      resolveProxy: async () => 'DIRECT',
+    },
+    directory,
+  );
+  await service.initialize();
+  assert.deepEqual((await service.getDevPlugin()).directories, [
+    'D:/legacy-plugin',
+  ]);
 });
 
 test('appearance writes survive restart and retain JSONC comments and language overrides', async () => {

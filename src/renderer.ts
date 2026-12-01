@@ -1,3 +1,4 @@
+import type { ClientServices } from '../packages/client-api/index.ts';
 import { windowContext } from './sdk/window';
 import { followRuntimeSnapshots } from './client/runtime-stream';
 import { createClientPlugins, createSnapshotConsumer } from './client/plugins';
@@ -17,20 +18,30 @@ import Diagnostics from './client/Diagnostics.svelte';
 import Settings from './client/Settings.svelte';
 import { NavRailService } from './client/nav-rail';
 import { SurfaceService } from './client/surfaces';
-import { slotService } from './client/slots';
+import { MediaSessionService } from './client/media-session';
+import { TrayService } from './client/tray';
+import { createTrayProjection } from './client/tray-projection';
+import { RuntimeSnapshotService } from './client/runtime-snapshot';
+import { SettingBindingsService } from './client/setting-bindings';
+import { createApplicationShortcuts } from './client/application-shortcuts';
+import { createMediaKeys } from './client/media-keys';
+import { DesktopService } from './sdk/desktop';
+import { SlotService } from './client/slots';
 import { importClientEntry } from './client/client-modules';
 import {
   entryPath,
+  shortcutTriggerPath,
+  pluginSettingPath,
   snapshotPath,
   type RuntimeSnapshot,
 } from './shared/protocol';
 
-const ctx = new Context();
+const ctx = new Context() satisfies ClientServices;
 const target = document.getElementById('app')!;
 const diagnostics = {
   inject: ['slots', 'navRail'],
   apply(ctx: Context) {
-    ctx.effect(() => ctx.slots.register('diagnostics', Diagnostics));
+    ctx.slots.register('diagnostics', Diagnostics);
     ctx.navRail.add({
       id: 'diagnostics',
       label: '主机诊断',
@@ -45,9 +56,16 @@ async function start() {
   } catch (error) {
     console.warn('Could not load appearance settings', error);
   }
-  await ctx.plugin(slotService);
+  await ctx.plugin(SlotService);
+  await ctx.plugin(DesktopService, (key, value) =>
+    request<void>(pluginSettingPath, 'POST', { key, value }),
+  );
   await ctx.plugin(NavRailService);
   await ctx.plugin(SurfaceService);
+  await ctx.plugin(TrayService);
+  await ctx.plugin(MediaSessionService);
+  await ctx.plugin(SettingBindingsService);
+  await ctx.plugin(RuntimeSnapshotService);
   await ctx.plugin({
     inject: ['navRail'],
     apply(ctx: Context) {
@@ -66,7 +84,7 @@ async function start() {
     import: 'default',
   });
   const market = createMarketClient(request);
-  const reconcile = createClientPlugins(
+  const reconcileClient = createClientPlugins(
     ctx,
     {
       ...Object.fromEntries(
@@ -87,10 +105,14 @@ async function start() {
       );
     },
   );
+  // Client plugins read the committed snapshot synchronously in `apply`.
+  const reconcile = (snapshot: RuntimeSnapshot) => {
+    ctx.runtimeSnapshot.set(snapshot);
+    return reconcileClient(snapshot);
+  };
   const signal = new AbortController();
   ctx.effect(() => () => signal.abort());
   const snapshots = writable<RuntimeSnapshot | null>(null);
-  const applySnapshot = createSnapshotConsumer(reconcile, snapshots.set);
 
   async function request<T>(
     path: string,
@@ -121,6 +143,46 @@ async function start() {
     return data;
   }
 
+  const appShortcuts = createApplicationShortcuts({
+    platform: window.kemDesktop.platform,
+    trigger(key) {
+      void request(
+        `${shortcutTriggerPath}?key=${encodeURIComponent(key)}`,
+        'POST',
+      ).catch((error) => console.warn('快捷键触发失败', key, error));
+    },
+    onKernel(key) {
+      if (key === 'kem/open-settings') ctx.navRail.select('settings');
+    },
+  });
+  ctx.effect(() => () => appShortcuts.dispose());
+
+  const mediaKeys = createMediaKeys({
+    target: {
+      available: () => ctx.mediaSession.hasPlayer,
+      play: () => ctx.mediaSession.handleMediaAction('play'),
+      pause: () => ctx.mediaSession.handleMediaAction('pause'),
+      toggle: () => ctx.mediaSession.handleMediaAction('toggle'),
+      previous: () => ctx.mediaSession.handleMediaAction('previous'),
+      next: () => ctx.mediaSession.handleMediaAction('next'),
+      stop: () => ctx.mediaSession.handleMediaAction('stop'),
+    },
+  });
+  const stopPlayerWatch = ctx.mediaSession.subscribePlayer(() =>
+    mediaKeys.refresh(),
+  );
+  ctx.effect(() => () => {
+    stopPlayerWatch();
+    mediaKeys.dispose();
+  });
+
+  const applySnapshot = createSnapshotConsumer(reconcile, (snapshot) => {
+    ctx.runtimeSnapshot.set(snapshot);
+    snapshots.set(snapshot);
+    appShortcuts.update(snapshot.shortcuts);
+    mediaKeys.update(snapshot.shortcuts.mediaKeysEnabled);
+  });
+
   async function runtimeRequest(path: string, method?: string) {
     const snapshot = await request<RuntimeSnapshot>(path, method);
     return applySnapshot(snapshot);
@@ -143,6 +205,14 @@ async function start() {
     });
     return () => unmount(app);
   });
+  ctx.effect(() =>
+    createTrayProjection({
+      bridge: window.kemDesktop.tray,
+      tray: ctx.tray,
+      media: ctx.mediaSession,
+      openSettings: () => ctx.navRail.select('settings'),
+    }),
+  );
   void followRuntimeSnapshots(
     window.kemDesktop.connect,
     signal.signal,
