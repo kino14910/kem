@@ -1,146 +1,182 @@
-import {
-  BrowserWindow,
-  Menu,
-  Tray,
-  nativeImage,
-  screen,
-  type WebContents,
-} from 'electron';
+import type { WebContents, WebFrameMain } from 'electron';
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
-import { validateMenu, type TrayAction } from '../shared/contributions';
+import type { CaptionAction } from '../../packages/client-api/index.ts';
+import {
+  createCaptionWindow,
+  type CaptionWindowHandle,
+} from './caption-window.ts';
+import type { CaptionInit } from '../shared/caption-overlay.ts';
+import { normalizeCaption, normalizeCaptionAction } from '../shared/caption.ts';
+import { emptyTrayState, type TrayState } from '../shared/tray.ts';
 
 interface Scope {
   owner: WebContents;
-  items: TrayAction[];
-  overlay?: BrowserWindow;
-  caption?: string;
+  overlay?: CaptionWindowHandle;
+  locked: boolean;
+  left?: number;
+  bottom?: number;
 }
 
-function trayIcon() {
-  // 16px high-contrast K on a solid tile (Electron takes BGRA pixels).
-  const bitmap = Buffer.alloc(16 * 16 * 4);
-  for (let y = 1; y < 15; y++) {
-    for (let x = 1; x < 15; x++) {
-      const stroke =
-        x === 4 || (x >= 5 && x <= 11 && Math.abs(y - 8) === x - 5);
-      bitmap.writeUInt32LE(stroke ? 0xffffffff : 0xff255544, (y * 16 + x) * 4);
-    }
-  }
-  return nativeImage.createFromBitmap(bitmap, { width: 16, height: 16 });
+/** IPC surface of one live caption overlay window. */
+export interface CaptionTarget {
+  init(): CaptionInit;
+  action(value: unknown): void;
+  locked(value: unknown): void;
+  interactive(value: unknown): void;
+  expanded(value: unknown): void;
+  dragStart(): void;
+  dragMove(): void;
+  dragEnd(): void;
 }
 
-const captionPage =
-  'data:text/html;charset=utf-8,' +
-  encodeURIComponent(
-    `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><style>body{margin:0;display:grid;height:100vh;place-items:center;font: bold 30px system-ui;color:white;text-align:center;text-shadow:0 1px 4px black,-1px -1px 3px black;overflow:hidden}</style><body></body>`,
-  );
+export interface ContributionsOptions {
+  /** Renderer page built from caption.html. */
+  page: string;
+  preload: string;
+  isPage(url: string): boolean;
+  /** Deliver a preference or close request back to the owning document. */
+  sendAction(owner: WebContents, key: string, action: CaptionAction): void;
+}
 
-export function createContributions() {
+const MAX_SCOPES_PER_OWNER = 32;
+
+/** Own caption overlays and their handles for an active desktop document. */
+export function createContributions(options: ContributionsOptions) {
   const scopes = new Map<string, Scope>();
-  let tray: Tray | undefined;
-  function rebuild() {
-    const template = [...scopes].flatMap(([key, scope]) =>
-      scope.items.map(({ id, label, enabled }) => ({
-        label,
-        enabled,
-        click() {
-          if (scopes.get(key) === scope && !scope.owner.isDestroyed())
-            scope.owner.send('kem:action', key, id);
-        },
-      })),
-    );
-    if (!template.length) {
-      tray?.destroy();
-      tray = undefined;
-      return;
-    }
-    tray ??= new Tray(trayIcon());
-    tray.setToolTip('KEM');
-    tray.setContextMenu(Menu.buildFromTemplate(template));
-  }
-  function get(owner: WebContents, key: string) {
+  let playback = emptyTrayState();
+
+  function get(owner: WebContents, key: unknown) {
+    if (typeof key !== 'string' || key.length !== 36)
+      throw new Error('Invalid desktop scope');
     const scope = scopes.get(key);
     if (!scope || scope.owner !== owner)
       throw new Error('Inactive desktop scope');
-    return scope;
+    return { key, scope };
   }
+
+  function remember(scope: Scope) {
+    const overlay = scope.overlay;
+    if (!overlay) return;
+    scope.left = overlay.getLeft() ?? scope.left;
+    scope.bottom = overlay.getBottom() ?? scope.bottom;
+  }
+
   function remove(key: string, scope: Scope) {
     scopes.delete(key);
-    scope.overlay?.destroy();
+    remember(scope);
+    const overlay = scope.overlay;
+    scope.overlay = undefined;
+    overlay?.destroy();
   }
-  return {
-    open(owner: WebContents) {
-      const key = randomUUID();
-      scopes.set(key, { owner, items: [] });
-      return key;
-    },
-    menu(owner: WebContents, key: string, items: unknown) {
-      get(owner, key).items = validateMenu(items);
-      rebuild();
-    },
-    caption(owner: WebContents, key: string, text: unknown) {
-      const scope = get(owner, key);
-      if (text === null) {
-        scope.overlay?.destroy();
-        return;
-      }
-      if (typeof text !== 'string' || text.length > 2048)
-        throw new Error('Invalid caption');
-      scope.caption = text;
-      if (scope.overlay) {
-        scope.overlay.webContents.send('kem:caption', text);
-        return;
-      }
-      const parent = BrowserWindow.fromWebContents(owner);
-      const { workArea } = parent
-        ? screen.getDisplayMatching(parent.getBounds())
-        : screen.getPrimaryDisplay();
-      const width = Math.min(workArea.width, 900);
-      const win = (scope.overlay = new BrowserWindow({
-        width,
-        height: 96,
-        x: workArea.x + Math.floor((workArea.width - width) / 2),
-        y: workArea.y + workArea.height - 130,
-        transparent: true,
-        frame: false,
-        alwaysOnTop: true,
-        focusable: false,
-        skipTaskbar: true,
-        show: false,
-        webPreferences: {
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          preload: path.join(__dirname, 'preload.cjs'),
-          additionalArguments: ['--kem-caption'],
-        },
-      }));
-      win.setIgnoreMouseEvents(true);
-      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      win.webContents.on('will-navigate', (event) => event.preventDefault());
-      win.once('closed', () => {
-        if (scope.overlay === win) scope.overlay = undefined;
-      });
-      win.webContents.once('did-finish-load', () => {
-        win.webContents.send('kem:caption', scope.caption);
-        win.showInactive();
-      });
-      void win.loadURL(captionPage).catch((error) => {
-        if (!win.isDestroyed()) {
-          win.destroy();
-          console.error(error);
+
+  function open(owner: WebContents) {
+    let count = 0;
+    for (const scope of scopes.values()) if (scope.owner === owner) count++;
+    if (count >= MAX_SCOPES_PER_OWNER)
+      throw new Error('Too many desktop scopes');
+    const key = randomUUID();
+    scopes.set(key, { owner, locked: false });
+    return key;
+  }
+
+  function caption(owner: WebContents, key: unknown, value: unknown) {
+    const { scope } = get(owner, key);
+    const content = normalizeCaption(value);
+    if (content === null) {
+      remember(scope);
+      const overlay = scope.overlay;
+      scope.overlay = undefined;
+      overlay?.destroy();
+      return;
+    }
+    if (scope.overlay) {
+      scope.overlay.content(content);
+      return scope.overlay.ready;
+    }
+    const handle = createCaptionWindow({
+      page: options.page,
+      preload: options.preload,
+      isPage: options.isPage,
+      content,
+      playback,
+      locked: scope.locked,
+      owner,
+      onClosed() {
+        if (scope.overlay === handle) {
+          remember(scope);
+          scope.overlay = undefined;
         }
-      });
-    },
-    close(owner: WebContents, key: string) {
-      remove(key, get(owner, key));
-      rebuild();
+      },
+    });
+    scope.overlay = handle;
+    return handle.ready;
+  }
+
+  return {
+    open,
+    caption,
+    close(owner: WebContents, value: unknown) {
+      const { key, scope } = get(owner, value);
+      remove(key, scope);
     },
     release(owner: WebContents) {
       for (const [key, scope] of scopes)
         if (scope.owner === owner) remove(key, scope);
-      rebuild();
+    },
+    /** Mirror the same validated tray state the native menu consumes. */
+    setPlayback(state: TrayState) {
+      playback = state;
+      for (const scope of scopes.values()) scope.overlay?.playback(state);
+    },
+    /** Resolve the overlay that owns one authenticated IPC sender. */
+    target(
+      sender: WebContents,
+      frame: WebFrameMain,
+    ): CaptionTarget | undefined {
+      for (const [key, scope] of scopes) {
+        const overlay = scope.overlay;
+        if (!overlay?.matches(sender, frame)) continue;
+        const current = () => (scope.overlay === overlay ? overlay : undefined);
+        return {
+          init: () => overlay.init(),
+          action(value) {
+            if (!current()) throw new Error('Inactive desktop scope');
+            options.sendAction(scope.owner, key, normalizeCaptionAction(value));
+          },
+          locked(value) {
+            if (!current()) throw new Error('Inactive desktop scope');
+            if (typeof value !== 'boolean')
+              throw new Error('Invalid lock state');
+            scope.locked = value;
+            overlay.locked(value);
+          },
+          interactive(value) {
+            if (!current()) throw new Error('Inactive desktop scope');
+            if (typeof value !== 'boolean')
+              throw new Error('Invalid interactive state');
+            overlay.interactive(value);
+          },
+          expanded(value) {
+            if (!current()) throw new Error('Inactive desktop scope');
+            if (typeof value !== 'boolean')
+              throw new Error('Invalid expanded state');
+            overlay.expanded(value);
+          },
+          dragStart() {
+            if (!current()) return;
+            overlay.dragStart();
+          },
+          dragMove() {
+            if (!current()) return;
+            overlay.dragMove();
+          },
+          dragEnd() {
+            if (!current()) return;
+            overlay.dragEnd();
+          },
+        };
+      }
+      return undefined;
     },
   };
 }
