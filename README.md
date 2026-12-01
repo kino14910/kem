@@ -21,16 +21,16 @@ pnpm start
 
 ## 开发时直连插件目录
 
-调试独立仓库的插件（例如 `D:\projects\kem-local-player`）时，不必每次 `pnpm pack` 再导入。先让插件产出 `dist/`（`pnpm dev` 或 `pnpm build`），再带环境变量启动 KEM：
+调试独立仓库的插件（例如 `D:\projects\kem-local-player` 与 `D:\projects\kem-local-player-lyrics`）时，不必每次 `pnpm pack` 再导入。先让每个插件产出 `dist/`（`pnpm dev` 或 `pnpm build`），再带环境变量启动 KEM。多个目录用 `;`（Windows 的 `path.delimiter`）分隔：
 
 ```powershell
-$env:KEM_DEV_PLUGIN='D:\projects\kem-local-player'
+$env:KEM_DEV_PLUGIN='D:\projects\kem-local-player;D:\projects\kem-local-player-lyrics'
 pnpm start
 ```
 
-Host 按该目录 `package.json` 的 `kem` 字段直接加载 `host.mjs` 和 `kem.client.root`，不做 npm 安装、不写入 `market-packages`，并优先于同 ID 的已安装市场包。`kem.client.root` 内的文件变化会被监听：插件端 `pnpm dev` 重新构建后，窗口里的客户端插件自动按新哈希重新挂载。修改 `host.mjs` 或包元数据后，在「运行时」点击「重载 Host」。该变量仅用于开发，打包应用不要设置。
+Host 按每个目录 `package.json` 的 `kem` 字段直接加载 `host.mjs` 和 `kem.client.root`，不做 npm 安装、不写入 `market-packages`，并优先于同 ID 的已安装市场包；两个目录声明相同 `kem.id` 时启动会报错。每个 `kem.client.root` 都会被独立监听：任一插件端 `pnpm dev` 重新构建后，窗口里的客户端插件按新哈希重新挂载；依赖它的插件（例如 `local-lyrics` 依赖 `local-player`）会先卸载再按依赖顺序重建。修改 `host.mjs` 或包元数据后，在「运行时」点击「重载 Host」。该变量仅用于开发，打包应用不要设置。
 
-也可以不设环境变量，在「设置 → 插件开发」中填写同一目录并保存，再点击「重载 Host」。该值保存在 `userData/settings.json`，重启后保留；留空则回退到启动时的 `KEM_DEV_PLUGIN` 环境变量。
+也可以不设环境变量，在「设置 → 插件开发」中一行一个目录并保存，再点击「重载 Host」。该值保存在 `userData/settings.json` 的 `plugins.devDirectories`，重启后保留；留空则回退到启动时的 `KEM_DEV_PLUGIN` 环境变量。旧的单目录设置 `plugins.devDirectory` 会在读取时自动迁移。
 
 ## 添加 Host 插件
 
@@ -112,6 +112,10 @@ export default {
 
 ## 本地播放器与插件开发
 
-使用按当前 ESM 目录契约构建的 `local-player`，从配置的市场源安装或导入其 `.tgz`，启用后打开导航栏的「本地播放器」并选择音乐文件夹。播放器支持托盘控制和同目录、同名 `.lrc` 的桌面歌词，底栏显示当前曲目与歌词。切换导航时底栏保持挂载、播放不中断。停用、升级、卸载或关闭窗口会释放旧页面、音频和桌面资源。
+使用按当前 ESM 目录契约构建的 `local-player`，从配置的市场源安装或导入其 `.tgz`，启用后打开导航栏的「本地播放器」并选择音乐文件夹。KEM 托盘显示当前曲目；点击托盘图标会弹出独立的一行播放控制窗口（上一首、播放/暂停、下一首），右键菜单保留桌面歌词、打开 KEM、设置和退出入口；播放器与歌词插件分别通过公开的 `ctx.mediaSession` 能力接入，托盘、播放窗口和系统媒体键共用同一套播放控制。播放器支持同目录、同名 `.lrc` 的桌面歌词，底栏显示当前曲目与歌词。切换导航时底栏保持挂载、播放不中断。停用、升级、卸载或关闭窗口会释放旧页面、音频和桌面资源。
 
 市场客户端包的构建契约与验收步骤见 [插件市场](docs/plugin-market.md)。随 fork 构建的 Svelte/Host 插件仍可使用现有 SDK，见 [插件架构与 fork 开发指南](docs/plugin-architecture.md)。
+
+## 架构审查与验收
+
+跨仓依赖图、DSH 源码对照和实测结果见 [KEM 与音乐插件架构验收](docs/music-architecture-audit.md)。

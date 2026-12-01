@@ -77,25 +77,28 @@ export default {
 
 插件在 Renderer 里与内置客户端插件共用同一个 Cordis 树、同一个 Svelte 运行时和同一个 document。因此导航页、底栏和桌面贡献共享模块状态，不需要跨帧消息。可贡献的能力如下。
 
-| 能力       | 调用                                                      | 说明                                                            |
-| ---------- | --------------------------------------------------------- | --------------------------------------------------------------- |
-| 导航页     | `ctx.navRail.add({ id, label, icon?, placement?, view })` | `view` 是 Svelte 组件，`placement` 取 `main` 或 `footer`。      |
-| 底栏       | `ctx.surfaces.register('footer', id, component)`          | 常驻主界面底部，跨导航页保持挂载。                              |
-| 侧栏       | `ctx.surfaces.register('sidebar', id, component)`         | 与底栏同契约，按需使用。                                        |
-| 托盘与浮窗 | `ctx.effect` + `useDesktop(ctx, onAction)`                | 与随应用构建的插件一致，见 [插件架构](plugin-architecture.md)。 |
+| 能力     | 调用                                                       | 说明                                                                |
+| -------- | ---------------------------------------------------------- | ------------------------------------------------------------------- |
+| 导航页   | `ctx.navRail.add({ id, label, icon?, placement?, view })`  | `view` 是 Svelte 组件，`placement` 取 `main` 或 `footer`。          |
+| 底栏     | `ctx.surfaces.register('footer', id, component)`           | 常驻主界面底部，跨导航页保持挂载。                                  |
+| 侧栏     | `ctx.surfaces.register('sidebar', id, component)`          | 与底栏同契约，按需使用。                                            |
+| 播放能力 | `ctx.mediaSession.registerPlayer({ id, ... })`             | 供内核托盘和系统媒体键共用，见 [插件架构](plugin-architecture.md)。 |
+| 托盘菜单 | `ctx.tray.registerItem({ id, label, type, checked, ... })` | 序列化项由 Main 重建为原生菜单；点击以 `item:<id>` 回传。           |
+| 实时设置 | `ctx.settingBindings.bind({ key, get, set, subscribe })`   | 设置页调用插件自己的控制 API；`clientControlled` 项无绑定时隐藏。   |
+| 桌面浮窗 | `ctx.desktop.openCaption()` 返回的 `handle.set(text)`      | 只写纯文本浮窗；托盘菜单通过 `ctx.tray` 贡献。                      |
 
-`inject` 必须声明用到的服务，例如 `inject: ['navRail', 'surfaces']`。Cordis 在插件停用、升级、卸载时回收 Fiber，导航项、底栏、托盘、浮窗和组件订阅一并释放；升级后的新版本重新挂载，状态回到初始值。停用期间 Host 拒绝下发客户端包，刷新快照即可看到界面消失。
+`inject` 必须声明用到的服务，例如 `inject: ['navRail', 'surfaces', 'tray']`，播放器还需声明 `mediaSession`。Cordis 在插件停用、升级、卸载时回收 Fiber，导航项、底栏、浮窗、托盘项、播放能力、设置绑定和组件订阅一并释放；升级后的新版本重新挂载，状态回到初始值。停用期间 Host 拒绝下发客户端包，刷新快照即可看到界面消失。
 
 **构建约束：**输出格式为 `es`，相对导入必须带实际扩展名，不要留下仅由打包器识别的路径别名。`svelte`、`svelte/internal/client`、`svelte/store`、`svelte/reactivity`、`svelte/internal/disclose-version` 保持 external，通过宿主页面的 import map 共用同一份运行时；其他依赖编入发布目录。可以注入组件样式，也可以用模块相对 URL 引用 CSS/图片。单文件最多 4 MiB，整个目录最多 32 MiB、1024 个文件与目录项。不要发布私密配置或无关文件；此目录内容面向窗口，而不是文件系统沙箱。
 
 ## 客户端包验收
 
-在播放器项目验证 `dist/client.js` 是可加载的原生 ESM，压缩包包含整个 `dist`，且导出 `{ inject: ['navRail', 'surfaces'], apply }`。随后 `pnpm pack` 得到 `.tgz`，在 KEM 的「插件 → 导入本地插件」导入并启用。
+在播放器项目验证 `dist/client.js` 是可加载的原生 ESM，压缩包包含整个 `dist`，且导出 `{ inject: ['navRail', 'surfaces', 'mediaSession'], apply }`。随后 `pnpm pack` 得到 `.tgz`，在 KEM 的「插件 → 导入本地插件」导入并启用。
 
 1. 打开导航「本地播放器」，选择音频文件夹，确认底栏出现同一首曲目的控制条，播放进度同步。
 2. 切换导航到「运行时」再切回，底栏保持挂载，播放不中断。
-3. 右键托盘图标选择「播放 / 暂停」，浮窗显示当前曲目与歌词。
-4. 在「运行时」停用插件，导航项、底栏和托盘项同时消失；重新启用后全部恢复且曲库清空。
+3. 右键托盘图标确认菜单显示当前曲目，并可用「上一首 / 播放 / 暂停 / 下一首」控制播放；勾选「桌面歌词」后浮窗显示歌词，再点击「设置」聚焦主窗口并打开设置页。
+4. 在「运行时」停用播放器插件，曲目消失、播放控制禁用，歌词托盘项一并移除；重新启用后全部恢复且曲库清空。
 5. 在「插件 → INSTALLED」卸载，确认上述贡献全部消失。市场下载、升级与回滚由 `pnpm test` 的本地 HTTPS registry 测试覆盖。
 
 ### 跨仓库 ESM 冒烟
@@ -107,7 +110,16 @@ pnpm build
 node scripts/smoke-esm-plugins.mjs <播放器.tgz> <模板.tgz>
 ```
 
-该检查在临时 profile 中启动真实 Electron Renderer 和 Host，安装两个本地归档并验证模块加载与 UI 生命周期；桌面权限桥使用测试实现，不影响用户的设置或托盘。
+该检查在临时 profile 中启动真实 Electron Renderer 和 Host，安装两个本地归档并验证模块加载与 UI 生命周期。脚本使用独立的 Main 和桌面桥替身。
+
+Windows 上可用生产 Main、Preload、Host 和 Renderer 验收播放器与歌词插件组合。先在两个插件仓库分别运行 `pnpm pack`，再从 KEM 执行以下命令。脚本使用临时 profile，并为离线安装预热独立的 npm 缓存。
+
+```powershell
+pnpm package
+node scripts/smoke-music-lifecycle.mjs <播放器.tgz> <歌词.tgz>
+```
+
+脚本验证插件加载、播放、字幕、托盘状态和卸载清理。实际系统托盘交互、媒体键和窗口重开可在开发版和打包版分别手动验收。
 
 ## 生成和部署索引
 

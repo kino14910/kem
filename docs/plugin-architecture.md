@@ -4,14 +4,14 @@
 
 KEM 支持手工配置的可信 Node 插件、随 fork 构建的源码插件，以及从市场安装的 npm 插件。源码插件和市场插件都可在应用上下文内提供 Svelte 界面：同一个 Renderer document、同一个 Cordis 树、同一份 Svelte 运行时。市场包的界面契约见 [插件市场](plugin-market.md)。
 
-| 架构问题           | 实现与取舍                                                                                                                                                                          |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 谁负责发现插件     | Host 从内置 manifest 与已安装包的声明生成窗口模块图。目录名是内置插件 ID。Renderer 的构建清单只负责把 ID 解析到代码，不决定哪些插件应挂载。                                         |
-| 跨进程如何协作     | Host 发布已提交的快照和模块图，窗口只按图挂载。SSE 首次连接、重连和变更都直接发送完整快照，不要求窗口再发 GET。                                                                     |
-| 资源属于谁         | 插件 Fiber 拥有导航、底栏、侧栏、后台服务和桌面作用域。切换页面只卸载当前视图，底栏与侧栏保持挂载。插件停用或依赖挂起时，窗口同步快照后释放资源。                                   |
-| 原生操作在哪里执行 | 主进程持有 Tray、Menu、BrowserWindow。Preload 为桌面贡献传递结构化菜单、动作 ID 和纯文本。主进程检查主窗口、主 frame、页面 URL 和作用域所有者。窗口导航、崩溃和销毁都会回收作用域。 |
-| 一个插件出错怎么办 | 普通 Host 模块导入失败会保留失败条目，其他插件继续工作。客户端加载失败记录在该窗口的插件详情中，下次刷新会重试。Host 进程本身崩溃仍按应用级故障处理。                               |
-| 谁可以安装插件     | Host 模块以当前用户身份运行；窗口模块与主界面同一个 document，可访问暴露给页面的桌面桥。独立的模块导出和 Fiber 都不是安全沙箱，只安装受信包。                                       |
+| 架构问题           | 实现与取舍                                                                                                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 谁负责发现插件     | Host 从内置 manifest 与已安装包的声明生成窗口模块图。目录名是内置插件 ID。Renderer 的构建清单只负责把 ID 解析到代码，不决定哪些插件应挂载。                                                                                                 |
+| 跨进程如何协作     | Host 发布已提交的快照和模块图，窗口只按图挂载。SSE 首次连接、重连和变更都直接发送完整快照，不要求窗口再发 GET。                                                                                                                             |
+| 资源属于谁         | 插件 Fiber 拥有导航、底栏、侧栏、后台服务和桌面作用域。切换页面只卸载当前视图，底栏与侧栏保持挂载。插件停用或依赖挂起时，窗口同步快照后释放资源。                                                                                           |
+| 原生操作在哪里执行 | 主进程持有唯一的 Tray、Menu、BrowserWindow。Preload 只传递校验后的托盘状态、稳定命令 ID 和浮窗纯文本；播放与歌词能力留在 Renderer 的公开服务之后。主进程检查主窗口、主 frame、页面 URL 和作用域所有者。窗口导航、崩溃和销毁都会回收作用域。 |
+| 一个插件出错怎么办 | 普通 Host 模块导入失败会保留失败条目，其他插件继续工作。客户端加载失败记录在该窗口的插件详情中，下次刷新会重试。Host 进程本身崩溃仍按应用级故障处理。                                                                                       |
+| 谁可以安装插件     | Host 模块以当前用户身份运行；窗口模块与主界面同一个 document，可访问暴露给页面的桌面桥。独立的模块导出和 Fiber 都不是安全沙箱，只安装受信包。                                                                                               |
 
 ## 组合层
 
@@ -50,7 +50,7 @@ Host 快照是窗口的事实来源。`GET /api/runtime` 返回 `{ bootId, revis
 - `/api/runtime/events` 的首帧和变更帧都是 `event: snapshot`。断线不回放历史：重连即取得最新已提交快照。每个慢连接只保留最新待发快照，不积压逐个变更。`GET /api/runtime?since=<revision>&boot=<bootId>` 仍供显式查询使用，不是推送协议的一环。
 - 同一 `bootId` 内快照按 `revision` 排序，窗口串行应用 HTTP 和 SSE 的结果；换代后丢弃旧 Host 的迟到结果。Host 事务完成后才发布；Cordis 自身造成的插件状态变化也会在稳定后重新核对。
 
-**与 DeepSeek Harness 的取舍。** 复制的是共享配置解析、Host 生成模块图、按图协调 Fiber 和连接首帧全量同步。KEM 交付单个 Electron 应用，不复制 Web 首屏的 combo 分批、远程 Peer 身份模型或多应用 launcher。市场客户端通过浏览器原生 ESM 加载，一个默认导出入口可包含相对分块与二进制资源。宿主与插件共享 import map 映射的 Svelte 模块。整份客户端目录以内容哈希标识；开发者可显式重新导入同版本本地包，或在「设置 → 插件开发」填写目录（也可用 `KEM_DEV_PLUGIN` 环境变量）在开发时直连插件（只监听客户端根目录，Host 代码仍由「重载 Host」重启）。市场安装目录没有目录 watcher，也不把改写安装目录当作发布操作。
+**与 DeepSeek Harness 的取舍。** 复制的是共享配置解析、Host 生成模块图、按图协调 Fiber 和连接首帧全量同步。KEM 交付单个 Electron 应用，不复制 Web 首屏的 combo 分批、远程 Peer 身份模型或多应用 launcher。市场客户端通过浏览器原生 ESM 加载，一个默认导出入口可包含相对分块与二进制资源。宿主与插件共享 import map 映射的 Svelte 模块。整份客户端目录以内容哈希标识；开发者可显式重新导入同版本本地包，或在「设置 → 插件开发」填写一个或多个插件目录（也可用 `KEM_DEV_PLUGIN` 环境变量，多个目录以 `;` 分隔）在开发时直连插件（每个目录独立监听客户端根目录，Host 代码仍由「重载 Host」重启）。市场安装目录没有目录 watcher，也不把改写安装目录当作发布操作。
 
 ## 添加源码插件
 
@@ -97,11 +97,159 @@ export default {
   apply(ctx) {
     const volume = ctx.configuration.get('local-player.volume'); // 生效值
     const all = ctx.configuration.getAll();
-    ctx.effect(() => ctx.configuration.onChange(({ key, value }) => {}));
+    ctx.configuration.onChange(({ key, value }) => {});
     void ctx.configuration.update('local-player.volume', 60); // 校验并请求主进程持久化
   },
 };
 ```
+
+默认设置项通过已认证的 Host 命令校验当前 manifest 声明和值类型，由 Main 持久化并确认。如果设置必须“写入即生效”并同步到 Footer、托盘等多个入口，可把它声明为 `clientControlled: true`，并在客户端插件中提供实时绑定：
+
+```ts
+export default {
+  inject: ['settingBindings'],
+  apply(ctx) {
+    ctx.settingBindings.bind({
+      key: 'local-lyrics.desktopCaption', // 必须已在 manifest 声明
+      get: () => state.enabled,
+      set: async (value) => {
+        if (typeof value !== 'boolean') throw new Error('无效的值');
+        await applyAndPersist(value); // 失败时抛出，设置页保持旧值
+      },
+      subscribe: (listener) => onStateChange(() => listener(state.enabled)),
+      available: () => state.available,
+    });
+  },
+};
+```
+
+- 设置页对已绑定的键调用 `set()` 并读取 `get()`，不会绕过插件直接写文件。
+- `subscribe` 必须在真实状态变化时通知；`available()` 为假时该项隐藏，避免显示无法生效的控件。
+- `clientControlled` 项没有活动绑定时完全隐藏；绑定随客户端插件 Fiber 自动注销。
+- 客户端插件可通过 `inject: ['runtimeSnapshot']` 在 `apply` 中读取已提交快照（`ctx.runtimeSnapshot.get()`），用于在注册入口前恢复持久化状态；UI 贡献仍通过 props 接收快照。
+
+### 快捷键
+
+快捷键由 KEM 内核统一管理。Host 插件在 `apply` 中声明快捷键；声明、用户配置、冲突检测、应用内分发、Electron `globalShortcut` 注册和插件生命周期回收都由 `ctx.shortcuts` 负责。插件不要自行监听 `keydown`，也不要调用 Electron `globalShortcut`。
+
+```ts
+import type { BundledPlugin } from '../../sdk/manifest';
+
+export default {
+  inject: ['shortcuts'],
+  apply(ctx) {
+    ctx.shortcuts.register({
+      id: 'toggle-panel',
+      title: '切换面板',
+      description: '显示或隐藏播放面板',
+      defaultAccelerator: 'Ctrl+Shift+P',
+      defaultGlobalAccelerator: 'Alt+Shift+P',
+      onTrigger: () => {
+        // 在插件上下文中执行；插件停用后不会再被调用
+      },
+    });
+    ctx.shortcuts.register({
+      id: 'next-track',
+      title: '下一首',
+      defaultAccelerator: 'Ctrl+Shift+Right',
+      allowGlobal: false,
+      onTrigger: () => {},
+    });
+    // 监听所有由本插件或其他来源触发的快捷键事件
+    ctx.effect(() =>
+      ctx.on('shortcut/trigger', ({ key, pluginId }) => {
+        if (pluginId === 'example') console.log(key);
+      }),
+    );
+  },
+} satisfies BundledPlugin['host'];
+```
+
+| 字段                       | 说明                                                                      |
+| -------------------------- | ------------------------------------------------------------------------- |
+| `id`                       | 插件内唯一，最终配置键为 `<插件 id>/<id>`，重命名插件 ID 会丢失配置。     |
+| `title` / `description`    | 设置页显示名称与说明。                                                    |
+| `defaultAccelerator`       | 应用内默认值；空表示未分配。只在用户没有覆盖时生效。                      |
+| `defaultGlobalAccelerator` | 全局默认值；仅 `allowGlobal` 为真时参与注册。                             |
+| `allowGlobal`              | 默认 `true`；为 `false` 时设置页隐藏全局录入。                            |
+| `configurable`             | 默认 `true`；为 `false` 时设置页只读。                                    |
+| `focusPolicy`              | `ignore-editing`（默认）或 `allow-editing`。后者允许在输入框/浮层中触发。 |
+| `onTrigger`                | 触发回调，随插件 Fiber 回收。                                             |
+
+- 应用内快捷键只在 KEM 窗口有焦点时生效；输入框、`textarea`、`select`、`contenteditable` 和打开的 Dialog/Menu/Listbox 默认不触发，除非声明 `focusPolicy: 'allow-editing'`。
+- 全局快捷键由主进程注册，只有设置页的「启用全局快捷键」开启时才生效。注册失败会保留配置并在设置页显示原因。
+- 同一作用域内相同组合会被标记为冲突，冲突项不会触发；应用内与全局是独立作用域，可以复用组合。
+- 用户修改保存在 `settings.json` 的 `shortcuts` 对象中（`version: 1`）。插件卸载后配置保留，重新安装或升级后继续生效；默认值变化不会覆盖用户修改。
+- 可用 `ctx.shortcuts.get(id)`、`ctx.shortcuts.list()`、`ctx.shortcuts.conflicts()` 查询状态，用 `ctx.shortcuts.update(id, { app, global })` 以编程方式修改用户配置（`null` 恢复默认，`''` 清空）。插件只能操作自己声明的快捷键。
+
+设置页的快捷键面板由内核生成，插件无需提供 UI。录入控件使用物理按键（`KeyboardEvent.code`）生成 Electron Accelerator 字符串，并在 macOS 上显示 `⌘⌥⌃⇧` 符号。
+
+### 系统媒体快捷键
+
+系统媒体键（播放/暂停、上一首、下一首、停止）不使用 `globalShortcut`，而是由 Renderer 的 `ctx.mediaSession` 通过 `navigator.mediaSession` 接入系统媒体会话。设置页的「使用系统媒体快捷键」开启且存在播放器时才会注册处理函数；没有播放器时释放媒体会话，不影响其他应用。
+
+播放器插件在**客户端插件**中注册能力：
+
+```ts
+export default {
+  inject: ['mediaSession'],
+  apply(ctx) {
+    ctx.mediaSession.registerPlayer({
+      id: 'local-player',
+      getState: () => ({
+        track: { id: 't1', title: '曲名', artist: '艺术家' },
+        playback: 'playing',
+      }),
+      subscribe: (listener) => {
+        // 曲目或播放状态变化时调用 listener；不要发送进度 tick
+        return () => {};
+      },
+      play: async () => {},
+      pause: async () => {},
+      previous: async () => {},
+      next: async () => {},
+      stop: async () => {}, // 可选；缺省时使用 pause
+    });
+  },
+};
+```
+
+`registerPlayer` 绑定调用方 Fiber：插件停用、升级或卸载时能力自动注销，无需手动清理。多个不同 ID 的媒体会话可同时注册。当前播放中的会话按最近开始播放排序，空闲时回退到最近播放过的会话，再回退到最早注册的会话。活动会话卸载后重新选择，最后一个会话卸载后禁用播放控制。
+
+### 系统托盘
+
+托盘由 KEM 内核在 Main 进程统一创建和销毁，插件不能直接接触 Electron `Tray` 或 `Menu`。原生右键菜单固定包含当前曲目、插件贡献项、打开 KEM、设置和退出；曲目标题来自播放器注册的 `ctx.mediaSession` 状态，歌曲切换或播放状态变化时实时更新，没有播放器时显示「未在播放」。
+
+播放控制改由独立的无边框 `BrowserWindow` 承载：左键点击托盘图标显示或隐藏该窗口，失焦或 Esc 自动隐藏。窗口加载独立的 Svelte 页面，一行提供上一首、播放/暂停、下一首，并按同一份 `TrayState` 启用或禁用按钮。Main 只负责窗口生命周期、定位和 IPC 转发，播放命令仍经由 Renderer 的 `ctx.mediaSession` 调用播放器公开 API，不产生第二套播放逻辑。
+
+插件通过 Renderer 的 `ctx.tray.registerItem` 贡献菜单项。项只包含可序列化字段，点击回调留在插件内：
+
+```ts
+export default {
+  inject: ['tray'],
+  apply(ctx) {
+    ctx.tray.registerItem({
+      id: 'local-lyrics.desktop', // 全局唯一，建议使用 <插件 id>.<项> 形式
+      label: '桌面歌词',
+      type: 'checkbox', // 'normal' | 'checkbox'，默认 normal
+      checked: true,
+      enabled: true,
+      visible: true,
+      order: 0, // 越小越靠前；相同值保持注册顺序
+      onSelect: async () => {
+        // 只调用插件自己的公开控制 API
+      },
+    });
+  },
+};
+```
+
+- 状态变化后调用 `ctx.tray.updateItem(id, patch)`；`visible: false` 的项不会进入 Main，也不会留下空位。
+- Renderer 把聚合后的 `TrayState` 通过 `window.kemDesktop.tray.setState` 发给 Main；Main 校验后重建原生菜单。点击只回传稳定命令 `item:<id>`，再由 Renderer 路由到注册项，不会有函数跨进程。
+- 注册绑定调用方 Fiber，`updateItem` 只允许注册者调用。插件停用、升级或卸载时项自动移除，其他插件不受影响。
+- 托盘、自定义播放窗口与系统媒体键共用同一个 `ctx.mediaSession` 目标，因此播放控制最终都调用播放器公开 API，不会产生两套播放逻辑。
+
+桌面歌词是普通托盘贡献而非内核特例：歌词插件注册 checkbox，点击调用自己的 `toggle()`；Footer 按钮、设置页开关和托盘复选框读取同一个桌面歌词状态 API，内核不包含任何歌词业务逻辑。设置入口会聚焦主窗口并切换到内置设置页，不会另建设置窗口或使用 `shell.openExternal()`。
 
 ### 界面贡献
 
@@ -121,38 +269,41 @@ export default {
 };
 ```
 
-| 服务           | 方法                                                       | 生命周期                                                                                                  |
-| -------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `ctx.navRail`  | `add({ id, label, icon?, placement?, view })`              | 入口随 Fiber 创建和回收，`id` 在整个窗口内唯一。                                                          |
-| `ctx.surfaces` | `register('footer' \| 'sidebar', id, component)`           | 贡献在导航切换时保持挂载，`name:id` 唯一，只有所属 Fiber 能撤回。                                         |
-| `ctx.slots`    | `ctx.effect(() => ctx.slots.register(panelId, component))` | 供「运行时」等面板使用，`panelId` 与导航项的 `panelId` 对应；返回值不绑定 Fiber，需用 `ctx.effect` 托管。 |
+| 服务           | 方法                                             | 生命周期                                                                                |
+| -------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `ctx.navRail`  | `add({ id, label, icon?, placement?, view })`    | 入口随 Fiber 创建和回收，`id` 在整个窗口内唯一。                                        |
+| `ctx.surfaces` | `register('footer' \| 'sidebar', id, component)` | 贡献在导航切换时保持挂载，`name:id` 唯一，只有所属 Fiber 能撤回。                       |
+| `ctx.slots`    | `ctx.slots.register(panelId, component)`         | 供「运行时」等面板使用，`panelId` 与导航项的 `panelId` 对应；注册自动绑定调用方 Fiber。 |
 
 底栏和侧栏的组件都收到 `{ snapshot }`，可用于显示 Host 状态。`ctx.navRail.add` 与 `ctx.surfaces.register` 返回撤回函数，并可省略——Fiber 卸载时贡献一并回收。
 
-### 注册桌面资源
+### 注册桌面浮窗
 
 ```ts
 import type { Context } from '@deepseek-ai/cordis';
-import { useDesktop } from '../../sdk/desktop';
 
 export default {
+  inject: ['desktop'],
   async apply(ctx: Context) {
-    const desktop = await useDesktop(ctx, (id) => {
-      if (id === 'status')
-        void desktop.caption('当前曲目').catch(console.error);
+    const caption = await ctx.desktop.openCaption();
+    await caption.set('当前内容');
+    await caption.set({
+      layout: 'split',
+      lines: [{ text: '当前句' }, { text: '下一句', dim: true, smaller: true }],
     });
-    await desktop.menu([{ id: 'status', label: '显示曲目信息' }]);
   },
 };
 ```
 
-`menu(items)` 替换当前作用域的菜单贡献，`menu([])` 撤回该组菜单。各插件可复用动作 ID。主进程合并各作用域的菜单到同一托盘，最后一组菜单撤回时销毁图标。单组最多 32 项，动作仅包含 `id`、`label` 和可选的 `enabled`。
+`caption.set(text)` 在主窗口所在屏幕显示置顶的桌面浮窗。再次调用更新文本，`caption.set(null)` 销毁该窗。字符串保持单行样式；对象可携带 1–2 行文本、`layout`（`center` / `left` / `right` / `split`）、每行的 `dim`、`smaller` 样式提示，以及 `dual`（双行模式是否开启，供浮窗控件同步开关键）。主机负责字体、间距与窗口高度，双行上下排列时窗口向上扩展并保持底边不动。每行文本上限为 2048 个字符。
 
-`caption(text)` 在主窗口所在屏幕显示置顶、鼠标穿透的纯文本浮窗。再次调用更新文本，`caption(null)` 销毁该窗。文本上限为 2048 个字符。异步调用可能在卸载后失败，调用方应处理 Promise。主进程负责清理失效窗口，插件自己的定时器、音频和订阅通过 `ctx.effect` 回收。
+浮窗默认鼠标穿透，指针进入后显示半透明背景与一排悬浮控件：上一首、播放/暂停、下一首、锁定、设置与关闭。未锁定时可拖动歌词区域移动窗口；锁定后不再响应拖动，悬停只显示解锁按钮且不绘制背景。设置弹出层提供双行开关与对齐方式子菜单（单行模式下隐藏左右分离），并随 `caption.set` 的最新内容保持同步。控件通过 `caption.onAction(listener)` 上报 `line-mode` / `layout` / `close`，由插件决定持久化与关闭语义；播放命令复用托盘播放状态与 `mediaSession`，主机不重复实现播放逻辑。浮窗创建或加载失败时 `caption` 的 Promise 会拒绝，调用方应据此回退状态。主进程负责清理失效窗口，插件自己的定时器、音频和订阅通过 `ctx.effect` 回收。托盘菜单通过上面的 `ctx.tray` 贡献；播放与桌面歌词分别使用 `ctx.mediaSession` 和插件自己的状态 API。
 
 ## 验收
 
 启停源码插件，检查导航、底栏和桌面贡献随 Fiber 创建和回收。切换导航后检查底栏保持挂载、后台服务继续运行，关闭或重载窗口时检查旧桌面作用域已释放。打开两个窗口，在其中一个窗口启停插件，另一个窗口应无需操作即可同步；断开 SSE 后应自动重连并按 revision 全量重同步。市场客户端包的验收步骤见 [插件市场](plugin-market.md)。
+
+快捷键验收：在设置页录入、清空、恢复默认快捷键；修改后重启 KEM 检查配置恢复；开启全局快捷键后切到其他应用验证触发，关闭后确认系统注册已释放；制造两个相同组合检查冲突提示；停用插件后确认快捷键立即消失且不再触发；播放器注册后验证系统媒体键，卸载播放器后验证媒体键不再被占用。
 
 ## 后续完善顺序
 
