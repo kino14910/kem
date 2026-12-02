@@ -37,14 +37,18 @@ async function pack(directory, exe, npmCli, env, log, version) {
     name,
     version,
     type: 'module',
-    kem: {
+    kem: { manifest: './manifest.json' },
+  };
+  await writeFile(join(cwd, 'package.json'), JSON.stringify(manifest));
+  await writeFile(
+    join(cwd, 'manifest.json'),
+    JSON.stringify({
       id,
       title: 'Market Smoke Fixture',
       apiVersion: 1,
       host: './host.mjs',
-    },
-  };
-  await writeFile(join(cwd, 'package.json'), JSON.stringify(manifest));
+    }),
+  );
   await writeFile(
     join(cwd, 'host.mjs'),
     `

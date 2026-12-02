@@ -10,12 +10,12 @@ import {
 } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import { fetchMarketJson } from '../src/host/market-catalog.ts';
 import {
   cleanMarketText,
   compareMarketVersions,
   DEFAULT_MARKET_REGISTRY,
-  isMarketId,
   isMarketPackageName,
   isMarketVersion,
   isRecord,
@@ -30,9 +30,16 @@ import {
   parseReleaseMetadata,
   readNpmAuthor,
 } from '../src/shared/market-index.ts';
-import { parsePluginMetadata } from '../src/shared/plugin-metadata.ts';
+import {
+  parsePluginManifest,
+  parsePluginReferences,
+} from '../src/shared/plugin-manifest.ts';
 
 const PACKUMENT_MAX_BYTES = 16 * 1024 * 1024;
+const TARBALL_MAX_BYTES = 64 * 1024 * 1024;
+const TARBALL_OUTPUT_MAX_BYTES = 64 * 1024 * 1024;
+const MANIFEST_MAX_BYTES = 1024 * 1024;
+const RELEASE_CONCURRENCY = 4;
 const ICON_MAX_BYTES = 256 * 1024;
 const PNG_SIGNATURE = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -47,18 +54,117 @@ Generate index.json from npm releases with a kem API v1 host manifest.
   --title <text>    Optional title for the index source
   --help            Show this help`;
 
-function isPackageRelativeHost(host) {
-  return (
-    typeof host === 'string' &&
-    host.length <= 512 &&
-    host.startsWith('./') &&
-    host
-      .slice(2)
-      .split('/')
-      .every(
-        (part) => /^[a-z0-9._-]+$/i.test(part) && part !== '.' && part !== '..',
-      )
+async function fetchTarball(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('Invalid npm tarball URL');
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password)
+    throw new Error('Invalid npm tarball URL');
+  const response = await fetch(parsed.href, {
+    headers: { Accept: 'application/octet-stream' },
+    redirect: 'error',
+    credentials: 'omit',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error(`Tarball request failed (HTTP ${response.status})`);
+  }
+  if (Number(response.headers.get('content-length')) > TARBALL_MAX_BYTES) {
+    await response.body.cancel();
+    throw new Error('Tarball exceeds the size limit');
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > TARBALL_MAX_BYTES)
+        throw new Error('Tarball exceeds the size limit');
+      chunks.push(Buffer.from(value));
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  }
+  return Buffer.concat(chunks);
+}
+
+function tarEntry(tar, name, maxBytes) {
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const rawName = header
+      .subarray(0, 100)
+      .toString('utf8')
+      .replace(/\0.*$/s, '');
+    const prefix = header
+      .subarray(345, 500)
+      .toString('utf8')
+      .replace(/\0.*$/s, '');
+    const entryName = prefix ? `${prefix}/${rawName}` : rawName;
+    const sizeField = header
+      .subarray(124, 136)
+      .toString('utf8')
+      .replace(/\0.*$/s, '')
+      .trim();
+    const size = Number.parseInt(sizeField || '0', 8);
+    if (!Number.isFinite(size) || size < 0)
+      throw new Error('Invalid tarball entry size');
+    offset += 512;
+    if (entryName === name) {
+      if (size > maxBytes) throw new Error('Plugin manifest is too large');
+      const content = tar.subarray(offset, offset + size);
+      if (content.length !== size)
+        throw new Error('Truncated tarball entry: ' + name);
+      return content;
+    }
+    offset += Math.ceil(size / 512) * 512;
+  }
+}
+
+async function readReleaseManifest(release) {
+  const references = parsePluginReferences(release.kem);
+  const tarball = release.dist?.tarball;
+  if (typeof tarball !== 'string') throw new Error('Missing npm tarball URL');
+  const archive = await fetchTarball(tarball);
+  let tar;
+  try {
+    tar = gunzipSync(archive, { maxOutputLength: TARBALL_OUTPUT_MAX_BYTES });
+  } catch {
+    throw new Error('Invalid npm tarball');
+  }
+  const entry = tarEntry(
+    tar,
+    'package/' + references.manifest.slice(2),
+    MANIFEST_MAX_BYTES,
   );
+  if (!entry) throw new Error('Missing ' + references.manifest);
+  const source = new TextDecoder('utf-8', { fatal: true }).decode(entry);
+  return parsePluginManifest(JSON.parse(source), tarball);
+}
+
+async function mapLimit(items, limit, fn) {
+  const results = [];
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index], index);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+  );
+  return results;
 }
 
 function text(limit, ...candidates) {
@@ -96,14 +202,15 @@ async function buildItem(name, registry) {
         !isRecord(release) ||
         release.private === true ||
         release.name !== name ||
-        release.version !== version ||
-        !isRecord(release.kem) ||
-        !isMarketId(release.kem.id) ||
-        release.kem.apiVersion !== 1 ||
-        !isPackageRelativeHost(release.kem.host)
+        release.version !== version
       )
         return [];
-      return [{ version, release, kem: release.kem }];
+      try {
+        parsePluginReferences(release.kem);
+      } catch {
+        return [];
+      }
+      return [{ version, release }];
     })
     .sort((a, b) => compareMarketVersions(b.version, a.version));
 
@@ -116,18 +223,34 @@ async function buildItem(name, registry) {
   const publicMetadata =
     isRecord(latestRelease) && latestRelease.private === true ? {} : metadata;
   if (tagged > 0) releases.unshift(...releases.splice(tagged, 1));
-  const primary = releases[0];
+  const resolved = (
+    await mapLimit(
+      releases.slice(0, MARKET_INDEX_MAX_VERSIONS),
+      RELEASE_CONCURRENCY,
+      async (entry) => {
+        try {
+          return {
+            ...entry,
+            manifest: await readReleaseManifest(entry.release),
+          };
+        } catch {
+          return undefined;
+        }
+      },
+    )
+  ).filter((entry) => entry !== undefined);
+  const primary = resolved[0];
   if (!primary)
     throw new Error('No release has a valid kem API v1 host manifest');
 
-  const { id } = primary.kem;
-  const plugin = parsePluginMetadata(
-    { category: primary.kem.category, tags: primary.kem.tags },
-    id,
-  );
+  const { id } = primary.manifest;
+  const plugin = {
+    category: primary.manifest.category,
+    ...(primary.manifest.tags && { tags: primary.manifest.tags }),
+  };
   const time = isRecord(metadata.time) ? metadata.time : {};
-  const versions = releases
-    .filter(({ kem }) => kem.id === id)
+  const versions = resolved
+    .filter(({ manifest }) => manifest.id === id)
     .slice(0, MARKET_INDEX_MAX_VERSIONS)
     .map(({ version, release }) => {
       const details = parseReleaseMetadata({
@@ -153,14 +276,14 @@ async function buildItem(name, registry) {
     name,
     title: text(
       MARKET_TITLE_MAX_LENGTH,
-      primary.kem.title,
+      primary.manifest.title,
       primary.release.title,
       publicMetadata.title,
       name,
     ),
     description: text(
       MARKET_DESCRIPTION_MAX_LENGTH,
-      primary.kem.description,
+      primary.manifest.description,
       primary.release.description,
       publicMetadata.description,
     ),
