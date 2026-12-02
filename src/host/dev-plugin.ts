@@ -1,31 +1,16 @@
 import { watch } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep, delimiter } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type { ClientInfo } from '../shared/protocol.ts';
-import { parsePluginMetadata } from '../shared/plugin-metadata.ts';
-import type { PluginMetadata } from '../shared/plugin-metadata.ts';
-import { parsePluginConfiguration } from '../shared/plugin-settings.ts';
 import type { PluginConfiguration } from '../shared/plugin-settings.ts';
-import {
-  isMarketId,
-  isMarketPackageName,
-  isMarketVersion,
-  isRecord,
-} from '../shared/market-index.ts';
-import {
-  loadClientArtifact,
-  parseClientArtifact,
-  type ClientArtifact,
-} from './client-artifact.ts';
+import type { PluginMetadata } from '../shared/plugin-metadata.ts';
+import type { PluginClientDeclaration } from '../shared/plugin-manifest.ts';
+import { loadClientArtifact, type ClientArtifact } from './client-artifact.ts';
+import { pluginManifestMetadata } from '../shared/plugin-manifest.ts';
+import { readPluginPackage } from './plugin-package.ts';
 
-export interface DevClientDeclaration {
-  root: string;
-  entry: string;
-  label: string;
-  requires?: string[];
-}
+export type DevClientDeclaration = PluginClientDeclaration;
 
 export interface DevPlugin {
   id: string;
@@ -39,33 +24,6 @@ export interface DevPlugin {
   clientDeclaration?: DevClientDeclaration;
   client?: { artifact: ClientArtifact; info: ClientInfo };
   privateFiles: string[];
-}
-
-// Exclude Windows aliases and characters that cannot appear in a package path.
-const unsafeComponent =
-  /[. ]$|^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:[. ]|$)|[\\:<>"|?*%#\p{Cc}\p{Cf}\p{Cs}]/iu;
-
-function contained(parent: string, child: string) {
-  const path = relative(parent, child);
-  return (
-    path !== '' &&
-    path !== '..' &&
-    !path.startsWith('..' + sep) &&
-    !isAbsolute(path)
-  );
-}
-
-async function readJson(path: string): Promise<unknown> {
-  return JSON.parse(await readFile(path, 'utf8'));
-}
-
-async function checkedFile(parent: string, path: string) {
-  const canonical = await realpath(path);
-  if (!contained(parent, canonical) || !(await stat(canonical)).isFile())
-    throw new Error(
-      'Dev plugin file escapes its directory or is not a file: ' + path,
-    );
-  return canonical;
 }
 
 /** `KEM_DEV_PLUGIN` accepts one package directory or a `path.delimiter`-separated
@@ -82,59 +40,24 @@ export function parseDevPluginDirectories(value: string | undefined): string[] {
 /** Read an unpacked plugin package for `KEM_DEV_PLUGIN`, skipping the market
  * lockfile and install steps that `marketEntry` requires. */
 export async function readDevPlugin(input: string): Promise<DevPlugin> {
-  const directory = await realpath(input);
-  if (!(await stat(directory)).isDirectory())
-    throw new Error('KEM_DEV_PLUGIN must point to a plugin package directory');
-
-  const manifestPath = await checkedFile(
-    directory,
-    join(directory, 'package.json'),
-  );
-  const manifest = await readJson(manifestPath);
-  const fields = isRecord(manifest) ? manifest : {};
-  const kem = isRecord(fields.kem) ? fields.kem : {};
-  const { name, version } = fields;
-  if (
-    !isMarketPackageName(name) ||
-    !isMarketVersion(version) ||
-    !isMarketId(kem.id) ||
-    kem.apiVersion !== 1 ||
-    typeof kem.host !== 'string' ||
-    !kem.host.startsWith('./')
-  )
-    throw new Error('Invalid dev plugin manifest: ' + manifestPath);
-
-  const parts = kem.host.slice(2).split('/');
-  if (
-    parts.some(
-      (part) =>
-        !part || /[\\:<>"|?*\p{Cc}]/u.test(part) || unsafeComponent.test(part),
-    )
-  )
-    throw new Error('Invalid dev plugin host path: ' + manifestPath);
-  const hostFile = await checkedFile(directory, join(directory, ...parts));
-
-  const clientDeclaration = parseClientArtifact(kem.client);
-  const plugin = parsePluginMetadata(
-    { category: kem.category, tags: kem.tags },
-    kem.id,
-  );
-  const configuration =
-    kem.configuration === undefined
-      ? undefined
-      : parsePluginConfiguration(kem.configuration, kem.id);
-  const privateFiles = [manifestPath, hostFile];
+  const pkg = await readPluginPackage(input);
+  const manifest = pkg.manifest;
+  const clientDeclaration = manifest.client;
   const artifact =
     clientDeclaration &&
-    (await loadClientArtifact(directory, clientDeclaration, privateFiles));
+    (await loadClientArtifact(
+      pkg.directory,
+      clientDeclaration,
+      pkg.privateFiles,
+    ));
   return {
-    id: kem.id,
-    name,
-    version,
-    directory,
-    entryName: pathToFileURL(hostFile).href,
-    plugin,
-    ...(configuration && { configuration }),
+    id: manifest.id,
+    name: pkg.name,
+    version: pkg.version,
+    directory: pkg.directory,
+    entryName: pathToFileURL(pkg.hostFile).href,
+    plugin: pluginManifestMetadata(manifest),
+    ...(pkg.configuration && { configuration: pkg.configuration }),
     ...(clientDeclaration && { clientDeclaration }),
     ...(clientDeclaration &&
       artifact && {
@@ -143,7 +66,7 @@ export async function readDevPlugin(input: string): Promise<DevPlugin> {
           info: {
             entry: clientDeclaration.entry,
             label: clientDeclaration.label,
-            version,
+            version: pkg.version,
             revision: artifact.revision,
             ...(clientDeclaration.requires !== undefined && {
               requires: clientDeclaration.requires,
@@ -151,7 +74,7 @@ export async function readDevPlugin(input: string): Promise<DevPlugin> {
           },
         },
       }),
-    privateFiles,
+    privateFiles: pkg.privateFiles,
   };
 }
 

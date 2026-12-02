@@ -19,9 +19,9 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-import { loadClientArtifact, parseClientArtifact } from './client-artifact.ts';
-import { parsePluginMetadata } from '../shared/plugin-metadata.ts';
-import { parsePluginConfiguration } from '../shared/plugin-settings.ts';
+import { loadClientArtifact } from './client-artifact.ts';
+import { pluginManifestMetadata } from '../shared/plugin-manifest.ts';
+import { readPluginPackage } from './plugin-package.ts';
 import {
   DEFAULT_MARKET_REGISTRY,
   isMarketId,
@@ -30,7 +30,6 @@ import {
   isRecord,
   normalizeMarketRegistry,
   parseReleaseMetadata,
-  readNpmAuthor,
   type MarketRelease,
   type MarketTarget,
 } from '../shared/market-index.ts';
@@ -283,46 +282,22 @@ async function verifyPackage(directory: string, target: MarketTarget) {
     directory,
     join(directory, packageKey),
   );
-  const manifestPath = await checkedFile(
-    packageDir,
-    join(packageDir, 'package.json'),
-  );
-  const manifest = record(await readJson(manifestPath));
-  const kem = record(manifest?.kem);
+  const pkg = await readPluginPackage(packageDir);
   if (
-    manifest?.name !== target.name ||
-    manifest.version !== target.version ||
-    kem?.id !== target.id ||
-    kem.apiVersion !== target.apiVersion ||
-    typeof kem.host !== 'string' ||
-    !kem.host.startsWith('./')
-  ) {
+    pkg.name !== target.name ||
+    pkg.version !== target.version ||
+    pkg.manifest.id !== target.id ||
+    pkg.manifest.apiVersion !== target.apiVersion
+  )
     throw new Error('Invalid market package manifest for ' + target.id);
-  }
-  const parts = kem.host.slice(2).split('/');
-  if (
-    parts.some(
-      (part) =>
-        !part || /[\\:<>"|?*\p{Cc}]/u.test(part) || unsafeComponent.test(part),
-    )
-  ) {
-    throw new Error('Invalid market package host path for ' + target.id);
-  }
-  const host = await checkedFile(packageDir, join(packageDir, ...parts));
   return {
-    name: pathToFileURL(host).href,
-    author: readNpmAuthor(manifest.author),
-    packageDir,
-    privateFiles: [manifestPath, host],
-    plugin: parsePluginMetadata(
-      { category: kem.category, tags: kem.tags },
-      target.id,
-    ),
-    client: parseClientArtifact(kem.client),
-    configuration:
-      kem.configuration === undefined
-        ? undefined
-        : parsePluginConfiguration(kem.configuration, target.id),
+    name: pathToFileURL(pkg.hostFile).href,
+    author: pkg.author,
+    packageDir: pkg.directory,
+    privateFiles: pkg.privateFiles,
+    plugin: pluginManifestMetadata(pkg.manifest),
+    client: pkg.manifest.client,
+    configuration: pkg.configuration,
   };
 }
 
@@ -522,14 +497,14 @@ export async function withLocalArchive<T>(
       stage,
       join(stage, 'node_modules', name),
     );
-    const manifest = record(
-      await readJson(
-        await checkedFile(directory, join(directory, 'package.json')),
-      ),
-    );
-    const kem = record(manifest?.kem);
+    const pkg = await readPluginPackage(directory);
     const target = validateTarget(
-      { id: kem?.id, apiVersion: kem?.apiVersion, name, version },
+      {
+        id: pkg.manifest.id,
+        apiVersion: pkg.manifest.apiVersion,
+        name: pkg.name,
+        version: pkg.version,
+      },
       true,
     );
     await rm(join(stage, 'plugin.tgz'));

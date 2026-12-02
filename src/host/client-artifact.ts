@@ -3,58 +3,13 @@ import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, sep } from 'node:path';
 
-import { parseClientRequires } from '../shared/client-graph.ts';
-import { isRecord } from '../shared/market-index.ts';
+import { isClientArtifactPath } from '../shared/plugin-manifest.ts';
 
 export const MAX_CLIENT_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_CLIENT_ARTIFACT_BYTES = 32 * 1024 * 1024;
 export const MAX_CLIENT_ARTIFACT_ENTRIES = 1024;
 
-const unsafeComponent =
-  /[. ]$|^(?:con|conin\$|conout\$|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:[. ]|$)|[\\:<>"|?*%#\p{Cc}\p{Cf}\p{Cs}]/iu;
-const privateComponent = /^(?:node_modules|package\.json)$/i;
-
-function artifactPath(path: string) {
-  return (
-    Buffer.byteLength(path) <= 240 &&
-    path === path.normalize('NFC') &&
-    path
-      .split('/')
-      .every(
-        (part) =>
-          part && !unsafeComponent.test(part) && !privateComponent.test(part),
-      )
-  );
-}
-
-export function parseClientArtifact(value: unknown) {
-  if (value === undefined) return;
-  const { root, entry, label, requires } = isRecord(value) ? value : {};
-  if (
-    typeof root !== 'string' ||
-    typeof entry !== 'string' ||
-    typeof label !== 'string' ||
-    !label.trim() ||
-    label.length > 80 ||
-    /[\p{Cc}\p{Cf}]/u.test(label)
-  )
-    throw new Error('Invalid market client manifest');
-  if (
-    !root.startsWith('./') ||
-    !entry.startsWith('./') ||
-    !artifactPath(root.slice(2)) ||
-    !artifactPath(entry.slice(2)) ||
-    !/\.m?js$/i.test(entry)
-  )
-    throw new Error('Invalid market client path');
-  const dependencies = parseClientRequires(requires);
-  return {
-    root: root.slice(2),
-    entry: entry.slice(2),
-    label: label.trim(),
-    ...(requires !== undefined && { requires: dependencies }),
-  };
-}
+const artifactPath = isClientArtifactPath;
 
 const mimeTypes = new Map([
   ['.js', 'text/javascript; charset=utf-8'],
