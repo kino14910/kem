@@ -139,25 +139,32 @@ function startHost(profileDir) {
     windowsHide: true,
   });
   const closed = once(child, 'close');
-  const connection = deadline(
-    Promise.race([
-      once(child, 'message').then(([message]) => {
-        assert.equal(message.type, 'ready', 'Expected real Host ready IPC');
-        return message.connection;
-      }),
-      closed.then(([code]) => {
-        throw new Error(`Host exited before readiness (${code})`);
-      }),
-    ]),
-    15_000,
-    'Built Host did not start',
-  );
+  // The Host may push shortcut updates before it reports readiness, so wait for
+  // the ready message instead of assuming it is the first one.
+  const ready = new Promise((resolve, reject) => {
+    child.on('message', (message) => {
+      if (message?.type === 'ready') resolve(message.connection);
+      else
+        assert.equal(
+          message?.type,
+          'shortcuts:apply',
+          'Unexpected Host IPC before readiness',
+        );
+    });
+    closed.then(([code]) =>
+      reject(new Error(`Host exited before readiness (${code})`)),
+    );
+  });
+  const connection = deadline(ready, 15_000, 'Built Host did not start');
   return {
     connection,
     async close() {
       if (child.connected) child.send('shutdown', () => {});
       try {
         await deadline(closed, 5_000, 'Host did not shut down');
+      } catch (error) {
+        // Never mask the assertion that triggered this cleanup.
+        console.error(`Warning: ${error.message}`);
       } finally {
         if (child.exitCode === null && child.signalCode === null) child.kill();
         await closed.catch(() => {});
