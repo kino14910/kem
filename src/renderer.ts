@@ -1,11 +1,28 @@
 import type { ClientServices } from '../packages/client-api/index.ts';
 import { windowContext } from './sdk/window';
-import { followRuntimeSnapshots } from './client/runtime-stream';
-import { createClientPlugins, createSnapshotConsumer } from './client/plugins';
-import { encodeGatewayBody } from './client/gateway-body';
-import { createMarketClient } from './client/market';
+import {
+  App,
+  Diagnostics,
+  Settings,
+  applyAppearance,
+  createApplicationShortcuts,
+  createClientPlugins,
+  createGatewayRequest,
+  createMarketClient,
+  createMediaKeys,
+  createSnapshotConsumer,
+  createTrayProjection,
+  followRuntimeSnapshots,
+  importClientEntry,
+  MediaSessionService,
+  NavRailService,
+  RuntimeSnapshotService,
+  SettingBindingsService,
+  SlotService,
+  SurfaceService,
+  TrayService,
+} from './client';
 import './index.css';
-import { applyAppearance } from './client/appearance';
 import { Context, type Plugin } from '@deepseek-ai/cordis';
 import Activity from '@lucide/svelte/icons/activity';
 import Cpu from '@lucide/svelte/icons/cpu';
@@ -13,21 +30,7 @@ import Block from '@lucide/svelte/icons/blocks';
 import SettingsIcon from '@lucide/svelte/icons/settings';
 import { mount, unmount } from 'svelte';
 import { writable } from 'svelte/store';
-import App from './client/App.svelte';
-import Diagnostics from './client/Diagnostics.svelte';
-import Settings from './client/Settings.svelte';
-import { NavRailService } from './client/nav-rail';
-import { SurfaceService } from './client/surfaces';
-import { MediaSessionService } from './client/media-session';
-import { TrayService } from './client/tray';
-import { createTrayProjection } from './client/tray-projection';
-import { RuntimeSnapshotService } from './client/runtime-snapshot';
-import { SettingBindingsService } from './client/setting-bindings';
-import { createApplicationShortcuts } from './client/application-shortcuts';
-import { createMediaKeys } from './client/media-keys';
 import { DesktopService } from './sdk/desktop';
-import { SlotService } from './client/slots';
-import { importClientEntry } from './client/client-modules';
 import {
   entryPath,
   shortcutTriggerPath,
@@ -80,6 +83,12 @@ async function start() {
       });
     },
   });
+  const signal = new AbortController();
+  ctx.effect(() => () => signal.abort());
+  const request = createGatewayRequest(
+    () => window.kemDesktop.connect(),
+    signal.signal,
+  );
   const modules = import.meta.glob<Plugin>('./plugins/*/client.ts', {
     import: 'default',
   });
@@ -110,38 +119,7 @@ async function start() {
     ctx.runtimeSnapshot.set(snapshot);
     return reconcileClient(snapshot);
   };
-  const signal = new AbortController();
-  ctx.effect(() => () => signal.abort());
   const snapshots = writable<RuntimeSnapshot | null>(null);
-
-  async function request<T>(
-    path: string,
-    method = 'GET',
-    body?: object,
-  ): Promise<T> {
-    const { endpoint, token } = await window.kemDesktop.connect();
-    const encoded = encodeGatewayBody(body);
-    const res = await fetch(endpoint + path, {
-      method,
-      signal: signal.signal,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...encoded.headers,
-      },
-      body: encoded.body,
-    });
-    if (!res.ok) {
-      const failure = await res.json().catch(() => null);
-      throw new Error(
-        typeof failure?.error === 'string'
-          ? failure.error
-          : `Host HTTP ${res.status}`,
-      );
-    }
-    const data: T = await res.json();
-    signal.signal.throwIfAborted();
-    return data;
-  }
 
   const appShortcuts = createApplicationShortcuts({
     platform: window.kemDesktop.platform,

@@ -1,5 +1,5 @@
 import { mount, unmount } from 'svelte';
-import TrayPlayer from './client/TrayPlayer.svelte';
+import TrayPlayer from './client/features/tray-player/TrayPlayer.svelte';
 import './tray-player.css';
 
 const target = document.getElementById('tray-player');
