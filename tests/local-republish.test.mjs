@@ -20,12 +20,16 @@ test('explicit local republish updates the artifact without a Host restart or a 
     JSON.stringify({
       name: 'kem-rebuild',
       version,
-      kem: {
-        apiVersion: 1,
-        id,
-        host: './host.js',
-        client: { root: './dist', entry: './client.mjs', label: id },
-      },
+      kem: { manifest: './manifest.json' },
+    }),
+  );
+  await writeFile(
+    join(dir, 'manifest.json'),
+    JSON.stringify({
+      apiVersion: 1,
+      id,
+      host: './host.js',
+      client: { root: './dist', entry: './client.mjs', label: id },
     }),
   );
   await writeFile(join(dir, 'host.js'), 'module.exports = () => {};');

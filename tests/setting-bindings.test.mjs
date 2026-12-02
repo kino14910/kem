@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { SettingBindingsService } from '../src/client/setting-bindings.ts';
+import { SettingBindingsService } from '../src/client/features/settings/state/setting-bindings.ts';
 
 function snapshot(service) {
   let value;

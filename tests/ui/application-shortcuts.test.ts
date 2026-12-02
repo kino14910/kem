@@ -1,7 +1,7 @@
 import { fireEvent } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApplicationShortcuts } from '../../src/client/application-shortcuts';
-import { beginShortcutRecording } from '../../src/client/shortcut-recording';
+import { createApplicationShortcuts } from '../../src/client/runtime/application-shortcuts';
+import { beginShortcutRecording } from '../../src/client/runtime/shortcut-recording';
 import type {
   ShortcutInfo,
   ShortcutSnapshot,

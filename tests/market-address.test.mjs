@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveMarketAddress } from '../src/client/market.ts';
+import { resolveMarketAddress } from '../src/client/features/marketplace/market.ts';
 
 test('repository shorthand and repository homepages resolve to the same Pages index', () => {
   for (const input of [

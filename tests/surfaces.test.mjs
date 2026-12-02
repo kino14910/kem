@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { SurfaceService } from '../src/client/surfaces.ts';
+import { SurfaceService } from '../src/client/state/surfaces.ts';
 
 const Footer = () => {};
 

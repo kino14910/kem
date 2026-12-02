@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import ShortcutSettings from '../../src/client/ShortcutSettings.svelte';
+import ShortcutSettings from '../../src/client/features/settings/ShortcutSettings.svelte';
 import type { RuntimeSnapshot } from '../../src/shared/protocol';
 import type { ShortcutInfo } from '../../src/shared/shortcuts';
 

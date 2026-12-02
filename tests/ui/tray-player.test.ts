@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it } from 'vitest';
-import TrayPlayer from '../../src/client/TrayPlayer.svelte';
+import TrayPlayer from '../../src/client/features/tray-player/TrayPlayer.svelte';
 import type { TrayState } from '../../src/shared/tray';
 import type { TrayPlayerCommand } from '../../src/shared/tray-player';
 

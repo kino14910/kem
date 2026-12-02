@@ -250,10 +250,9 @@ test('market search uses the shared query engine with category, tags and real st
   const ids = (result) => result.items.map(({ id }) => id);
 
   assert.deepEqual(ids(await catalog.search(source, 'lyrics')), ['music']);
-  assert.deepEqual(
-    ids(await catalog.search(source, '@category:"media"')),
-    ['music'],
-  );
+  assert.deepEqual(ids(await catalog.search(source, '@category:"media"')), [
+    'music',
+  ]);
   assert.deepEqual(
     ids(await catalog.search(source, '@category:"customization" dark')),
     ['theme'],
@@ -326,7 +325,8 @@ test('update checks combine every configured source and skip incompatible releas
   assert.equal(fetch.mock.callCount(), 2);
 });
 
-test('failed refresh leaves the valid cache intact until it expires', async (t) => {  let time = Date.now();
+test('failed refresh leaves the valid cache intact until it expires', async (t) => {
+  let time = Date.now();
   t.mock.method(Date, 'now', () => time);
   let body = index(plugin('audio'));
   const fetch = t.mock.method(globalThis, 'fetch', async () =>

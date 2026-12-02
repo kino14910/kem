@@ -17,8 +17,8 @@ import {
   MAX_CLIENT_ARTIFACT_BYTES,
   MAX_CLIENT_ARTIFACT_ENTRIES,
   MAX_CLIENT_FILE_BYTES,
-  parseClientArtifact,
 } from '../src/host/client-artifact.ts';
+import { parseClientArtifact } from '../src/shared/plugin-manifest.ts';
 
 const declaration = { root: './dist', entry: './client.js', label: 'Client' };
 const client = parseClientArtifact(declaration);

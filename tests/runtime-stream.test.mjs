@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
-import { followRuntimeSnapshots } from '../src/client/runtime-stream.ts';
+import { followRuntimeSnapshots } from '../src/client/runtime/runtime-stream.ts';
 import { eventsPath } from '../src/shared/protocol.ts';
 
 function snapshot(bootId, revision) {

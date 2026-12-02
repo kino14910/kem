@@ -177,6 +177,12 @@ async function fixture(t, { explicitCli = false, pluginId = id } = {}) {
         });
       } };
     `;
+    const manifest = {
+      id: pluginId,
+      apiVersion: 1,
+      host: './' + hostFile,
+      ...config.kem,
+    };
     await publish(
       {
         name,
@@ -188,13 +194,17 @@ async function fixture(t, { explicitCli = false, pluginId = id } = {}) {
         },
         dependencies: { [dep]: '1.0.0' },
         kem: {
-          id: pluginId,
-          apiVersion: 1,
-          host: './' + hostFile,
-          ...config.kem,
+          manifest: './manifest.json',
+          ...(config.configuration !== undefined && {
+            configuration: './config.json',
+          }),
         },
       },
       {
+        'manifest.json': JSON.stringify(manifest),
+        ...(config.configuration !== undefined && {
+          'config.json': JSON.stringify(config.configuration),
+        }),
         [hostFile]: config.source ?? normal,
         ...config.files,
         'lifecycle.cjs': `require('node:fs').writeFileSync(${JSON.stringify(lifecycle)}, 'ran');`,
@@ -635,7 +645,7 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
     const installedClient = entry(runtime).client;
     for (const [target, error] of [
       [invalid, /Invalid market package manifest/],
-      [badPath, /Invalid market package host path/],
+      [badPath, /host 包含无效的路径段/],
       [badActivation, /Plugin activation failed/],
       [plaintext, /HTTPS tarball/],
       [redirect, /Market npm requests require HTTPS/i],
@@ -707,7 +717,7 @@ test('revalidates the managed package real path before boot imports it', async (
   }
   const [installed] = await json(f.inventory);
   const pkg = join(f.market, installed.directory, 'node_modules', name);
-  const manifest = join(pkg, 'package.json');
+  const manifest = join(pkg, 'manifest.json');
   const other = join(f.market, 'outside');
   await mkdir(other);
   await writeFile(
@@ -720,7 +730,7 @@ test('revalidates the managed package real path before boot imports it', async (
     process.platform === 'win32' ? 'junction' : 'dir',
   );
   const value = await json(manifest);
-  value.kem.host = './outside/escaped.mjs';
+  value.host = './outside/escaped.mjs';
   await writeFile(manifest, JSON.stringify(value));
   await assert.rejects(bootHost(f.file), /escapes its directory/);
   await assert.rejects(readFile(f.lifecycle), { code: 'ENOENT' });

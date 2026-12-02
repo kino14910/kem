@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { get } from 'svelte/store';
-import { NavRailService } from '../src/client/nav-rail.ts';
+import { NavRailService } from '../src/client/state/nav-rail.ts';
 
 test('plugins own their entries and disposal falls back to a live page', async (t) => {
   const root = new Context();

@@ -6,7 +6,7 @@ import { composeClientGraph } from '../src/shared/client-graph.ts';
 import {
   createClientPlugins,
   createSnapshotConsumer,
-} from '../src/client/plugins.ts';
+} from '../src/client/runtime/plugins.ts';
 
 const entry = (id, requires = [], revision = 'v1') => ({
   id,
@@ -149,7 +149,7 @@ test('an autonomous Cordis transition publishes a new committed client graph wit
 });
 
 test('a service-only client waits across snapshots, rebinds to a different provider and releases its UI', async (t) => {
-  const { SlotService } = await import('../src/client/slots.ts');
+  const { SlotService } = await import('../src/client/state/slots.ts');
   const root = new Context();
   t.after(() => root.fiber.dispose());
   await root.plugin(SlotService);

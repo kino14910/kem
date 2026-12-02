@@ -47,8 +47,12 @@ test('market entries receive resolved config and selection at hot install, start
       JSON.stringify({
         name: 'kem-configured',
         version,
-        kem: { id, apiVersion: 1, host: './host.mjs' },
+        kem: { manifest: './manifest.json' },
       }),
+    );
+    await writeFile(
+      join(folder, 'manifest.json'),
+      JSON.stringify({ id, apiVersion: 1, host: './host.mjs' }),
     );
     await writeFile(
       join(folder, 'host.mjs'),

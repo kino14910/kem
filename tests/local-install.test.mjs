@@ -20,12 +20,13 @@ test('local tarball publishes an authenticated entry and a scoped module directo
   const manifest = {
     name: 'kem-test-sample',
     version,
-    kem: {
-      id,
-      apiVersion: 1,
-      host: './host.mjs',
-      client: { root: './dist', entry: './sub/main.js', label: 'Sample' },
-    },
+    kem: { manifest: './manifest.json' },
+  };
+  const pluginManifest = {
+    id,
+    apiVersion: 1,
+    host: './host.mjs',
+    client: { root: './dist', entry: './sub/main.js', label: 'Sample' },
   };
   await writeFile(join(folder, 'host.mjs'), 'export default () => {};');
   const source = "export { default } from '../feature.mjs';";
@@ -35,6 +36,10 @@ test('local tarball publishes an authenticated entry and a scoped module directo
   await writeFile(join(dist, 'cover.png'), binary);
   async function pack() {
     await writeFile(join(folder, 'package.json'), JSON.stringify(manifest));
+    await writeFile(
+      join(folder, 'manifest.json'),
+      JSON.stringify(pluginManifest),
+    );
     const file = join(root, 'p.tgz');
     await tar.c({ cwd: root, gzip: true, file }, ['package']);
     return readFile(file);
@@ -112,7 +117,7 @@ test('local tarball publishes an authenticated entry and a scoped module directo
   assert.equal((await post(clientEntryPath, target)).status, 404);
   assert.equal((await post(entryPath(id, true))).status, 200);
   manifest.version = '2.0.0';
-  manifest.kem.client.entry = './missing.mjs';
+  pluginManifest.client.entry = './missing.mjs';
   assert.equal((await post('/api/market/local', await pack())).status, 400);
   assert.equal((await fetch(asset)).status, 200);
   await gateway.close();

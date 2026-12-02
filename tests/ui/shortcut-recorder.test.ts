@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
-import ShortcutRecorder from '../../src/client/ShortcutRecorder.svelte';
-import { isShortcutRecording } from '../../src/client/shortcut-recording';
+import ShortcutRecorder from '../../src/client/features/settings/ShortcutRecorder.svelte';
+import { isShortcutRecording } from '../../src/client/runtime/shortcut-recording';
 
 function setup(overrides: Record<string, unknown> = {}) {
   const onCommit = vi.fn();

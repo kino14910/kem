@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { MediaSessionService } from '../src/client/media-session.ts';
-import { createTrayProjection } from '../src/client/tray-projection.ts';
-import { TrayService } from '../src/client/tray.ts';
+import { MediaSessionService } from '../src/client/state/media-session.ts';
+import { createTrayProjection } from '../src/client/runtime/tray-projection.ts';
+import { TrayService } from '../src/client/state/tray.ts';
 import { emptyTrayState, validateTrayState } from '../src/shared/tray.ts';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));

@@ -42,12 +42,22 @@ test(
         name: 'kem-settings-ipc-fixture',
         version: '1.0.0',
         kem: {
-          id: 'ipc-settings',
-          apiVersion: 1,
-          host: './host.mjs',
-          configuration: { [key]: { type: 'number', default: 0 } },
+          manifest: './manifest.json',
+          configuration: './config.json',
         },
       }),
+    );
+    await writeFile(
+      join(dev, 'manifest.json'),
+      JSON.stringify({
+        id: 'ipc-settings',
+        apiVersion: 1,
+        host: './host.mjs',
+      }),
+    );
+    await writeFile(
+      join(dev, 'config.json'),
+      JSON.stringify({ [key]: { type: 'number', default: 0 } }),
     );
     await writeFile(
       join(dev, 'host.mjs'),

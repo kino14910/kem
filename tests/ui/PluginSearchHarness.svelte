@@ -1,5 +1,5 @@
 <script lang="ts">
-  import PluginSearchInput from '../../src/client/PluginSearchInput.svelte';
+  import PluginSearchInput from '../../src/client/features/plugin-manager/PluginSearchInput.svelte';
   import { parsePluginQuery } from '../../src/shared/plugin-search.ts';
 
   let value = $state('music');

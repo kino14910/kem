@@ -5,37 +5,30 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { startGateway } from '../src/host/gateway.ts';
 import { clientEntryPath, snapshotPath } from '../src/shared/protocol.ts';
+import { writePluginPackage } from './helpers/plugin-package.mjs';
 
 async function writeDevPackage(
   directory,
   { id, version = '1.0.0', requires, clientSource },
 ) {
-  await mkdir(join(directory, 'dist'), { recursive: true });
-  await writeFile(
-    join(directory, 'package.json'),
-    JSON.stringify({
-      name: `kem-${id}`,
-      version,
-      author: 'tester',
-      kem: {
-        id,
-        apiVersion: 1,
-        host: './host.mjs',
-        category: 'development',
-        tags: ['Dev'],
-        client: {
-          root: './dist',
-          entry: './client.js',
-          label: `Dev ${id}`,
-          ...(requires && { requires }),
-        },
+  await writePluginPackage(directory, {
+    name: `kem-${id}`,
+    version,
+    manifest: {
+      id,
+      apiVersion: 1,
+      host: './host.mjs',
+      category: 'development',
+      tags: ['Dev'],
+      client: {
+        root: './dist',
+        entry: './client.js',
+        label: `Dev ${id}`,
+        ...(requires && { requires }),
       },
-    }),
-  );
-  await writeFile(
-    join(directory, 'host.mjs'),
-    'export default { apply() {} };',
-  );
+    },
+  });
+  await mkdir(join(directory, 'dist'), { recursive: true });
   await writeFile(join(directory, 'dist', 'client.js'), clientSource);
 }
 
@@ -69,26 +62,18 @@ test('KEM_DEV_PLUGIN serves a built client directory and reloads it on change', 
   await mkdir(dist, { recursive: true });
   const id = 'dev-sample';
   const version = '1.0.0';
-  await writeFile(
-    join(directory, 'package.json'),
-    JSON.stringify({
-      name: 'kem-dev-sample',
-      version,
-      author: 'tester',
-      kem: {
-        id,
-        apiVersion: 1,
-        host: './host.mjs',
-        category: 'development',
-        tags: ['Dev', 'client'],
-        client: { root: './dist', entry: './client.js', label: 'Dev sample' },
-      },
-    }),
-  );
-  await writeFile(
-    join(directory, 'host.mjs'),
-    'export default { apply() {} };',
-  );
+  await writePluginPackage(directory, {
+    name: 'kem-dev-sample',
+    version,
+    manifest: {
+      id,
+      apiVersion: 1,
+      host: './host.mjs',
+      category: 'development',
+      tags: ['Dev', 'client'],
+      client: { root: './dist', entry: './client.js', label: 'Dev sample' },
+    },
+  });
   const firstSource = 'export default () => {};';
   const secondSource = 'export default () => 1;';
   await writeFile(join(dist, 'client.js'), firstSource);

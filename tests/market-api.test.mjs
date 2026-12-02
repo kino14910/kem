@@ -258,7 +258,10 @@ async function mockNpm(t, directory, pluginMetadata = {}) {
       await mkdir(packageDir, { recursive: true });
       await writeFile(packageDir + '/package.json', JSON.stringify({
         name, version, author: { name: 'Package author' }, dependencies: packageDependencies,
-        kem: { id, apiVersion, host: './host.mjs', ...pluginMetadata },
+        kem: { manifest: './manifest.json' },
+      }));
+      await writeFile(packageDir + '/manifest.json', JSON.stringify({
+        id, apiVersion, host: './host.mjs', ...pluginMetadata,
       }));
       await writeFile(packageDir + '/host.mjs', 'export default function () {}');
       await mkdir(dependencyDir, { recursive: true });
@@ -415,10 +418,10 @@ test('market search and installation use the catalog confirmation and supported 
     await expectJson(await post('updates', {}), {
       updates: { [target.id]: '1.1.0' },
     });
-    await expectJson(
-      await post('search', { ...search, query: '@updates' }),
-      { ...results, installed },
-    );
+    await expectJson(await post('search', { ...search, query: '@updates' }), {
+      ...results,
+      installed,
+    });
     await expectJson(
       await post('search', { ...search, query: '@installed Sample' }),
       { ...results, installed },

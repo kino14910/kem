@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
-import PluginManager from '../../src/client/PluginManager.svelte';
-import type { MarketClient } from '../../src/client/market.ts';
+import PluginManager from '../../src/client/features/plugin-manager/PluginManager.svelte';
+import type { MarketClient } from '../../src/client/features/marketplace/market.ts';
 import type { PluginInfo } from '../../src/shared/protocol.ts';
 
 const plugins: PluginInfo[] = [

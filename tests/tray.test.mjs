@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { TrayService } from '../src/client/tray.ts';
-import { createTrayProjection } from '../src/client/tray-projection.ts';
+import { TrayService } from '../src/client/state/tray.ts';
+import { createTrayProjection } from '../src/client/runtime/tray-projection.ts';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 

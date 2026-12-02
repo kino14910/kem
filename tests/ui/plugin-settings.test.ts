@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
-import PluginSettings from '../../src/client/PluginSettings.svelte';
-import type { BoundSetting } from '../../src/client/setting-bindings';
+import PluginSettings from '../../src/client/features/settings/PluginSettings.svelte';
+import type { BoundSetting } from '../../src/client/features/settings/state/setting-bindings';
 import type { PluginInfo } from '../../src/shared/protocol';
 
 function plugin(): PluginInfo {

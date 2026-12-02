@@ -6,7 +6,7 @@ import {
   pluginFilterKey,
   pluginFilterLabel,
   statusFilterLabels,
-} from '../src/client/plugin-display.ts';
+} from '../src/client/features/plugin-manager/plugin-display.ts';
 import {
   isPluginCategory,
   normalizePluginTags,
@@ -113,7 +113,10 @@ test('filter chips and labels are derived from the query string', () => {
     pluginFilterLabel(pluginCategoryFilter('customization')),
     '类别：主题与外观',
   );
-  assert.equal(pluginFilterKey(pluginCategoryFilter('media')), 'category:media');
+  assert.equal(
+    pluginFilterKey(pluginCategoryFilter('media')),
+    'category:media',
+  );
   assert.equal(pluginFilterKey(pluginStatusFilter('updates')), 'updates');
   assert.deepEqual(pluginFilterChips(''), []);
 

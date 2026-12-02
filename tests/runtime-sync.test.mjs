@@ -293,15 +293,19 @@ test(
       JSON.stringify({
         name: 'kem-sync-install',
         version: '1.0.0',
-        kem: {
-          id: 'sync-install',
-          apiVersion: 1,
-          host: './host.mjs',
-          client: {
-            root: './dist',
-            entry: './client.js',
-            label: 'Sync install',
-          },
+        kem: { manifest: './manifest.json' },
+      }),
+    );
+    await writeFile(
+      join(folder, 'manifest.json'),
+      JSON.stringify({
+        id: 'sync-install',
+        apiVersion: 1,
+        host: './host.mjs',
+        client: {
+          root: './dist',
+          entry: './client.js',
+          label: 'Sync install',
         },
       }),
     );

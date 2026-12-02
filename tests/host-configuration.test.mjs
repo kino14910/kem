@@ -52,9 +52,23 @@ async function setup(t, options, observe) {
       JSON.stringify({
         name: 'kem-settings-fixture',
         version,
-        kem: { id, apiVersion: 1, host: './host.mjs', configuration },
+        kem: {
+          manifest: './manifest.json',
+          ...(configuration !== undefined && {
+            configuration: './config.json',
+          }),
+        },
       }),
     );
+    await writeFile(
+      join(folder, 'manifest.json'),
+      JSON.stringify({ id, apiVersion: 1, host: './host.mjs' }),
+    );
+    if (configuration !== undefined)
+      await writeFile(
+        join(folder, 'config.json'),
+        JSON.stringify(configuration),
+      );
     await writeFile(
       join(folder, 'host.mjs'),
       `import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';

@@ -13,12 +13,45 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import { parseMarketIndex } from '../src/shared/market-index.ts';
 
 const cli = fileURLToPath(
   new URL('../scripts/generate-market-index.mjs', import.meta.url),
 );
 const run = promisify(execFile);
+
+function tarArchive(files) {
+  const blocks = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content);
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, 'utf8');
+    header.write('0000644\0', 100);
+    header.write('0000000\0', 108);
+    header.write('0000000\0', 116);
+    header.write(data.length.toString(8).padStart(11, '0') + '\0', 124);
+    header.write('00000000000\0', 136);
+    header.fill(' ', 148, 156);
+    header.write('0', 156);
+    header.write('ustar\0', 257);
+    header.write('00', 263);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+function tarball(manifest) {
+  return {
+    __tarball: tarArchive({
+      'package/manifest.json': JSON.stringify(manifest),
+    }).toString('base64'),
+  };
+}
 
 function generate(registryResponses, ...args) {
   const preload = Buffer.from(`
@@ -27,7 +60,10 @@ function generate(registryResponses, ...args) {
       if (options.redirect !== 'error' || options.credentials !== 'omit')
         throw new Error('Unsafe request options');
       if (!Object.hasOwn(responses, url)) throw new Error('Unexpected URL: ' + url);
-      return Response.json(responses[url]);
+      const value = responses[url];
+      if (value && typeof value === 'object' && '__tarball' in value)
+        return new Response(Buffer.from(value.__tarball, 'base64'));
+      return Response.json(value);
     };
   `).toString('base64');
   return run(process.execPath, [
@@ -48,20 +84,51 @@ test('CLI reads scoped package metadata from the selected registry and publishes
   const directory = await tempDirectory(t);
   const name = '@test/music';
   const registry = 'https://registry.example/private/npm/';
-  const kem = {
+  const manifest = {
     id: 'music',
     apiVersion: 1,
     host: './dist/host.js',
     category: 'media',
     tags: ['Music', ' music ', 'playlist'],
   };
-  const version = (version, manifest = kem, extra = {}) => ({
-    name,
-    version,
-    kem: manifest,
-    ...extra,
-  });
+  const tarballs = {};
+  const version = (version, overrides = {}, extra = {}) => {
+    const tarballUrl = `https://cdn.example/music/${version}.tgz`;
+    tarballs[tarballUrl] = tarball({ ...manifest, ...overrides });
+    const { dist, ...rest } = extra;
+    return {
+      name,
+      version,
+      kem: { manifest: './manifest.json' },
+      dist: { tarball: tarballUrl, ...dist },
+      ...rest,
+    };
+  };
+  const versions = {
+    '1.0.0': version('1.0.0', {}, { dist: { unpackedSize: -1 } }),
+    '2.0.0': version(
+      '2.0.0',
+      {
+        title: '  Music\nplayer ',
+        description: ' Listen\t offline. ',
+      },
+      {
+        registry: 'https://other.example/',
+        author:
+          '  Music	Team <music@example.test> (https://author.example.test)',
+        dist: { unpackedSize: 8192 },
+      },
+    ),
+    '3.0.0-rc.2': version('3.0.0-rc.2'),
+    '3.0.0-rc.10': version('3.0.0-rc.10'),
+    '0.5.0': version('0.5.0', { id: 'old-music' }),
+    '4.0.0': version('4.0.0', { apiVersion: 2 }),
+    '5.0.0': version('5.0.0', { host: './../outside.js' }),
+    '6.0.0': version('6.0.0', { host: 'https://outside.example/code.js' }),
+    '7.0.0': version('7.0.0', {}, { name: 'different' }),
+  };
   const responses = {
+    ...tarballs,
     [registry + '@test%2fmusic']: {
       name,
       'dist-tags': { latest: '2.0.0' },
@@ -72,36 +139,7 @@ test('CLI reads scoped package metadata from the selected registry and publishes
         '1.0.0': '2025-02-30T00:00:00.000Z',
         modified: '2026-06-01T02:03:04.000Z',
       },
-      versions: {
-        '1.0.0': version('1.0.0', kem, { dist: { unpackedSize: -1 } }),
-        '2.0.0': version(
-          '2.0.0',
-          {
-            ...kem,
-            title: '  Music\nplayer ',
-            description: ' Listen\t offline. ',
-          },
-          {
-            registry: 'https://other.example/',
-            author:
-              '  Music	Team <music@example.test> (https://author.example.test)',
-            dist: {
-              tarball: 'https://cdn.example/music.tgz',
-              unpackedSize: 8192,
-            },
-          },
-        ),
-        '3.0.0-rc.2': version('3.0.0-rc.2'),
-        '3.0.0-rc.10': version('3.0.0-rc.10'),
-        '0.5.0': version('0.5.0', { ...kem, id: 'old-music' }),
-        '4.0.0': version('4.0.0', { ...kem, apiVersion: 2 }),
-        '5.0.0': version('5.0.0', { ...kem, host: './../outside.js' }),
-        '6.0.0': version('6.0.0', {
-          ...kem,
-          host: 'https://outside.example/code.js',
-        }),
-        '7.0.0': version('7.0.0', kem, { name: 'different' }),
-      },
+      versions,
     },
   };
   await generate(
@@ -151,6 +189,7 @@ test('CLI reads scoped package metadata from the selected registry and publishes
 test('CLI defaults to npm and preserves existing output when a package has no compatible release', async (t) => {
   const directory = await tempDirectory(t);
   const registry = 'https://registry.npmjs.org/';
+  const compatibleTarball = 'https://cdn.example/audio/1.0.0.tgz';
   const compatible = {
     name: 'audio',
     description: 'A music plugin',
@@ -158,13 +197,19 @@ test('CLI defaults to npm and preserves existing output when a package has no co
       '1.0.0': {
         name: 'audio',
         version: '1.0.0',
-        kem: { id: 'audio', apiVersion: 1, host: './host.js' },
+        kem: { manifest: './manifest.json' },
+        dist: { tarball: compatibleTarball },
       },
     },
   };
   const responses = {
     [registry + 'audio']: compatible,
     [registry + 'incompatible']: { name: 'incompatible', versions: {} },
+    [compatibleTarball]: tarball({
+      id: 'audio',
+      apiVersion: 1,
+      host: './host.js',
+    }),
   };
   await generate(responses, '--out-dir', directory, 'audio');
   const filename = join(directory, 'index.json');
@@ -200,12 +245,20 @@ const png = Buffer.from(
   'base64',
 );
 const npmUrl = 'https://registry.npmjs.org/';
+const releaseTarballs = {};
 
 function npmRelease(name, version = '1.0.0', fields = {}) {
+  const tarballUrl = `https://cdn.example/${encodeURIComponent(name)}/${version}.tgz`;
+  releaseTarballs[tarballUrl] = tarball({
+    id: name,
+    apiVersion: 1,
+    host: './host.js',
+  });
   return {
     name,
     version,
-    kem: { id: name, apiVersion: 1, host: './host.js' },
+    kem: { manifest: './manifest.json' },
+    dist: { tarball: tarballUrl },
     ...fields,
   };
 }
@@ -245,6 +298,7 @@ test('CLI publishes local PNGs and metadata for public packages only', async (t)
           '2.0.0': npmRelease('timer', '2.0.0', { private: true }),
         },
       },
+      ...releaseTarballs,
     },
     '--icons-dir',
     assets,
@@ -299,6 +353,7 @@ test('CLI rejects oversized and non-PNG icons before publishing', async (t) => {
       name: 'audio',
       versions: { '1.0.0': npmRelease('audio') },
     },
+    ...releaseTarballs,
   };
   const path = join(directory, 'audio.png');
   const args = ['--icons-dir', directory, '--out-dir', output, 'audio'];

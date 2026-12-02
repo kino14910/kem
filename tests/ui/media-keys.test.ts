@@ -1,7 +1,7 @@
 import { Context } from '@deepseek-ai/cordis';
-import { MediaSessionService } from '../../src/client/media-session';
+import { MediaSessionService } from '../../src/client/state/media-session';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMediaKeys } from '../../src/client/media-keys';
+import { createMediaKeys } from '../../src/client/runtime/media-keys';
 
 type Handler = (() => void) | null;
 

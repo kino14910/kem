@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { bootHost } from '../src/host/runtime.ts';
-import { createClientPlugins } from '../src/client/plugins.ts';
+import { createClientPlugins } from '../src/client/runtime/plugins.ts';
 
 const active = (id) => ({ id, source: 'builtin', state: 'active' });
 const snapshot = (...plugins) => ({
