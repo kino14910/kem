@@ -54,6 +54,8 @@ Host 快照是窗口的事实来源。`GET /api/runtime` 返回 `{ bootId, revis
 
 ## 添加源码插件
 
+> 源码插件随应用一起构建，使用 TypeScript `manifest.ts` 并直接持有 `host` 运行时代码；可发布的插件包则是 `package.json` + `manifest.json` + `config.json` 的静态声明，两者不要混用。发布包格式见[插件市场](plugin-market.md)。
+
 1. 在 `src/plugins/<id>/` 创建 `manifest.ts`。目录名使用小写字母开头，可包含小写字母、数字和连字符。
 2. 默认导出 `BundledPlugin`，设置 `apiVersion: 1`、`author`、`version` 和 `description`。可用 `defaultEnabled` 控制初始状态，用 `bundle` 指定内置组合层（默认 `kem`），用 `host` 注册 Cordis 插件。
 3. 如需窗口端功能，在 manifest 声明 `client: {}`（可选 `requires`）并添加 `client.ts` 并默认导出 Cordis 插件。可通过 `ctx.navRail.add` 注册页面，通过 `useWindowContext()` 在页面获取窗口上下文。

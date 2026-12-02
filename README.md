@@ -28,7 +28,7 @@ $env:KEM_DEV_PLUGIN='D:\projects\kem-local-player;D:\projects\kem-local-player-l
 pnpm start
 ```
 
-Host 按每个目录 `package.json` 的 `kem` 字段直接加载 `host.mjs` 和 `kem.client.root`，不做 npm 安装、不写入 `market-packages`，并优先于同 ID 的已安装市场包；两个目录声明相同 `kem.id` 时启动会报错。每个 `kem.client.root` 都会被独立监听：任一插件端 `pnpm dev` 重新构建后，窗口里的客户端插件按新哈希重新挂载；依赖它的插件（例如 `local-lyrics` 依赖 `local-player`）会先卸载再按依赖顺序重建。修改 `host.mjs` 或包元数据后，在「运行时」点击「重载 Host」。该变量仅用于开发，打包应用不要设置。
+Host 按每个目录 `package.json` 的 `kem.manifest` / `kem.configuration` 引用读取 `manifest.json` 与 `config.json`，再加载 manifest 中的 `host` 与 `client.root`，不做 npm 安装、不写入 `market-packages`，并优先于同 ID 的已安装市场包；两个目录声明相同 `manifest.id` 时启动会报错。每个 `client.root` 都会被独立监听：任一插件端 `pnpm dev` 重新构建后，窗口里的客户端插件按新哈希重新挂载；依赖它的插件（例如 `local-lyrics` 依赖 `local-player`）会先卸载再按依赖顺序重建。修改 `host`、`manifest.json` 或 `config.json` 后，在「运行时」点击「重载 Host」。该变量仅用于开发，打包应用不要设置。
 
 也可以不设环境变量，在「设置 → 插件开发」中一行一个目录并保存，再点击「重载 Host」。该值保存在 `userData/settings.json` 的 `plugins.devDirectories`，重启后保留；留空则回退到启动时的 `KEM_DEV_PLUGIN` 环境变量。旧的单目录设置 `plugins.devDirectory` 会在读取时自动迁移。
 
@@ -74,7 +74,7 @@ export default {
 - `src/host` 从 `composition.json`（或旧版 `plugins.json` / `profile.json`）组装插件，提供状态查询、启停、完整快照/SSE 推送和关闭时回收的 loopback HTTP 网关。
 - `src/main.ts` 管理 Host 与窗口生命周期。preload 仅向应用页面的主 frame 提供连接参数，HTTP 请求使用每次启动生成的 token。
 - `src/client` 提供导航、面板插槽、底栏/侧栏区域和控制台。内置与市场客户端插件共用同一个 Cordis 树和 Svelte 运行时，贡献都绑定到插件 Fiber；每个窗口按 Host 发布的依赖图挂载，断线重连直接收到完整快照。
-- 支持本地和市场 Host 插件，以及随应用构建的源码客户端插件和市场多文件 ESM 客户端（`kem.client.root` 为专用公开目录，`kem.client.entry` 为相对该目录的入口）。市场代码与资源按整个目录的 SHA-256 修订加载；显式重导本地包可在同一版本替换受影响的模块分支。
+- 支持本地和市场 Host 插件，以及随应用构建的源码客户端插件和市场多文件 ESM 客户端（`manifest.json` 的 `client.root` 为专用公开目录，`client.entry` 为相对该目录的入口）。市场代码与资源按整个目录的 SHA-256 修订加载；显式重导本地包可在同一版本替换受影响的模块分支。
 
 ## 插件市场
 

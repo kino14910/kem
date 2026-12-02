@@ -10,7 +10,7 @@ Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node
 
 ## 发布 npm 包
 
-在 npm 包的 `package.json` 声明 `kem`，并将 `host` 指定的模块编译并包含在发布包里。模块的默认导出应是 Cordis 插件。
+插件包由 `package.json`、`manifest.json`、可选的 `config.json`、Host 入口和构建产物组成。`package.json` 只保留标准 npm 字段，并用 `kem` 引用两个静态文档：
 
 ```json
 {
@@ -18,44 +18,65 @@ Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node
   "version": "1.0.0",
   "author": "Example team",
   "type": "module",
+  "files": ["manifest.json", "config.json", "host.mjs", "dist"],
   "kem": {
-    "id": "sample",
-    "apiVersion": 1,
-    "host": "./dist/host.mjs",
-    "title": "Sample",
-    "description": "An example Host plugin",
-    "configuration": {
-      "sample.autoStart": {
-        "type": "boolean",
-        "default": true,
-        "description": "启动时自动运行"
-      }
-    }
+    "manifest": "./manifest.json",
+    "configuration": "./config.json"
   }
 }
 ```
 
-`kem.configuration` 与内置 manifest 的 `configuration` 使用相同格式：键必须以 `<id>.` 开头，支持 `string`、`number`、`boolean`，可带 `enum`、`minimum`、`maximum`、`step`、`title` 和 `description`。生效值保存在 profile 同级的 `settings.json` 顶层，设置页会自动生成对应控件；卸载插件不会删除这些键，残留值在读取时被忽略。
+`manifest.json` 描述插件身份、元信息与运行时入口，并将 `host` 指定的模块编译并包含在发布包里。模块的默认导出应是 Cordis 插件。
 
-`id` 以小写字母开头，后续允许小写字母、数字和连字符，总长最多 64 个字符。保持 ID、包名和 registry 稳定。Host 拒绝内置插件或手工 `plugins.json` 的冲突，也会拒绝把已管理的 ID 切换到另一包名或 registry。`host` 是包内以 `./` 开头的路径。安装使用精确版本和锁文件，禁用 npm lifecycle scripts 和 Git、本地文件、目录依赖，因此发布包应包含可直接使用的构建产物。
+```json
+{
+  "id": "sample",
+  "apiVersion": 1,
+  "host": "./dist/host.mjs",
+  "title": "Sample",
+  "description": "An example Host plugin",
+  "category": "productivity",
+  "tags": ["sample"]
+}
+```
+
+`config.json` 只声明设置项，与内置 manifest 的 `configuration` 使用相同格式：键必须以 `<id>.` 开头，支持 `string`、`number`、`boolean`，可带 `enum`、`minimum`、`maximum`、`step`、`title` 和 `description`。没有设置项时省略 `kem.configuration` 和该文件。
+
+```json
+{
+  "sample.autoStart": {
+    "type": "boolean",
+    "default": true,
+    "description": "启动时自动运行"
+  }
+}
+```
+
+生效值保存在 profile 同级的 `settings.json` 顶层，设置页会自动生成对应控件；卸载插件不会删除这些键，残留值在读取时被忽略。包名、版本和作者仍以 `package.json` 为准，不要在 `manifest.json` 中重复。
+
+`id` 以小写字母开头，后续允许小写字母、数字和连字符，总长最多 64 个字符。保持 ID、包名和 registry 稳定。Host 拒绝内置插件或手工 `plugins.json` 的冲突，也会拒绝把已管理的 ID 切换到另一包名或 registry。`host` 是包内以 `./` 开头的路径，`manifest` 与 `configuration` 引用同样必须是包内相对路径且不能越出包目录。安装使用精确版本和锁文件，禁用 npm lifecycle scripts 和 Git、本地文件、目录依赖，因此发布包应包含可直接使用的构建产物。
 
 ## 客户端插件包
 
-市场客户端发布 **一个原生 ESM 入口和一个专用的资源目录**。`root` 相对 npm 包根目录，`entry` 相对 `root`，两者都以 `./` 开头。`kem.host` 仍必填，但不能放在公开的客户端目录内。
+市场客户端发布 **一个原生 ESM 入口和一个专用的资源目录**。`root` 相对 npm 包根目录，`entry` 相对 `root`，两者都以 `./` 开头。`host` 仍必填，但不能放在公开的客户端目录内。
 
 ```json
 {
   "type": "module",
-  "files": ["host.mjs", "dist"],
-  "kem": {
-    "id": "local-player",
-    "apiVersion": 1,
-    "host": "./host.mjs",
-    "client": {
-      "root": "./dist",
-      "entry": "./client.js",
-      "label": "本地播放器"
-    }
+  "files": ["manifest.json", "host.mjs", "dist"],
+  "kem": { "manifest": "./manifest.json" }
+}
+```
+
+```json
+{
+  "id": "local-player",
+  "apiVersion": 1,
+  "host": "./host.mjs",
+  "client": {
+    "root": "./dist",
+    "entry": "./client.js",
+    "label": "本地播放器"
   }
 }
 ```
@@ -73,7 +94,7 @@ export default {
 // 图片或字体可使用 new URL('./assets/cover.png', import.meta.url)
 ```
 
-`kem.client.requires` 可声明前置窗口模块，例如 `["media-library"]`；不存在或不能挂载时，Host 或窗口诊断会指出阻塞的 ID，不会影响无关插件。
+`manifest.json` 的 `client.requires` 可声明前置窗口模块，例如 `["media-library"]`；不存在或不能挂载时，Host 或窗口诊断会指出阻塞的 ID，不会影响无关插件。
 
 插件在 Renderer 里与内置客户端插件共用同一个 Cordis 树、同一个 Svelte 运行时和同一个 document。因此导航页、底栏和桌面贡献共享模块状态，不需要跨帧消息。可贡献的能力如下。
 
@@ -123,7 +144,7 @@ node scripts/smoke-music-lifecycle.mjs <播放器.tgz> <歌词.tgz>
 
 ## 生成和部署索引
 
-先发布 npm 包，再用仓库所用的 Node 运行生成器。传入包名列表，生成器读取选定 HTTPS registry 的 npm 元数据，并按 `package.json#kem` 筛选公开的 API v1 Host 版本。有效的 `latest` 排在首位，其余匹配同一插件 ID 的版本按版本号降序排列。索引 registry 默认为 `https://registry.npmjs.org/`，可用 `--registry` 指定其他 HTTPS registry。
+先发布 npm 包，再用仓库所用的 Node 运行生成器。传入包名列表，生成器读取选定 HTTPS registry 的 npm 元数据，按 `package.json#kem` 的引用下载对应 tarball，并从 `manifest.json` 读取身份与元信息，筛选公开的 API v1 Host 版本。有效的 `latest` 排在首位，其余匹配同一插件 ID 的版本按版本号降序排列。索引 registry 默认为 `https://registry.npmjs.org/`，可用 `--registry` 指定其他 HTTPS registry。
 
 ```powershell
 pnpm market:generate --out-dir .\site @example/kem-sample
