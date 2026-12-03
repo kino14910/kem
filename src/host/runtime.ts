@@ -50,6 +50,7 @@ import {
 } from './market-install.ts';
 import type { RuntimeSnapshot, PluginInfo } from '../shared/protocol.ts';
 import {
+  compareMarketVersions,
   isMarketVersion,
   parseReleaseMetadata,
   type MarketRelease,
@@ -558,6 +559,13 @@ export async function bootHost(
             preparedStage?: string,
           ) {
             const current = await readMarketInventory(root);
+            const installed = current.find(({ id }) => id === target.id);
+            // Keep a higher installed release when an older one is requested.
+            if (
+              installed &&
+              compareMarketVersions(installed.version, target.version) > 0
+            )
+              return snapshot();
             async function checkOwnership() {
               const profileRows = await readProfileRows(
                 profileFile,
@@ -566,7 +574,30 @@ export async function bootHost(
               assertMarketOwnership(target, profileRows, current);
             }
             await checkOwnership();
-            const installed = current.find(({ id }) => id === target.id);
+            if (devs.has(target.id)) {
+              // A dev directory owns the live plugin. Update only the on-disk
+              // inventory so the packaged release is ready when the dev
+              // directory is removed; never replace the running dev plugin.
+              if (
+                installed?.version === target.version &&
+                (!preparedStage ||
+                  (await sameLocalArchive(root, installed, preparedStage)))
+              )
+                return snapshot();
+              await withStagedMarketPackage(
+                root,
+                target,
+                async (pkg) => {
+                  await checkOwnership();
+                  await commitMarketInventory(root, [
+                    ...current.filter(({ id }) => id !== target.id),
+                    pkg,
+                  ]);
+                },
+                preparedStage,
+              );
+              return snapshot();
+            }
             if (installed?.directory !== liveDirectories.get(target.id)) {
               throw new Error(
                 `Market plugin ${target.id} changed in another runtime. Restart the host.`,
@@ -595,12 +626,24 @@ export async function bootHost(
                   pkg,
                 ];
                 const nextMarketRows = replaceMarketRow(pkg, entry);
+                // A fresh install is enabled even if the ID was disabled before.
+                // Upgrades keep the user's existing enable/disable selection.
+                const enable = installed
+                  ? { patch: source.patch, changed: false }
+                  : updateCompositionPatch(
+                      builtinRows,
+                      nextMarketRows,
+                      source,
+                      target.id,
+                      true,
+                    );
+                const nextSource = { ...source, patch: enable.patch };
                 const nextComposition = resolveComposition(
                   builtinRows,
                   nextMarketRows,
-                  source,
+                  nextSource,
                 );
-                assertComposition(nextComposition, source.file);
+                assertComposition(nextComposition, nextSource.file);
                 const profileRows = nextComposition.rows.filter(
                   ({ origin }) => origin !== 'market',
                 );
@@ -640,6 +683,13 @@ export async function bootHost(
                   }
                   await checkOwnership();
                   await commitMarketInventory(root, nextInventory);
+                  if (profileFile && enable.changed) {
+                    await writeCompositionFile(profileFile, nextSource);
+                    nextSource.source = 'composition';
+                    nextSource.file = compositionPath(profileFile);
+                    nextSource.exists = true;
+                  }
+                  source = nextSource;
                   inventory = nextInventory;
                   marketRows = nextMarketRows;
                   composition = nextComposition;
@@ -742,14 +792,26 @@ export async function bootHost(
       });
     }
 
-    function uninstallMarket(id: string, version: string) {
+    function uninstallMarket(id: string) {
       if (!root) return;
       return serialize(() =>
         withMarketLock(root, async (root) => {
           const current = await readMarketInventory(root);
-          const pkg = current.find(
-            (item) => item.id === id && item.version === version,
-          );
+          const pkg = current.find((item) => item.id === id);
+          if (devs.has(id)) {
+            // A dev directory overrides the packaged release. Remove only the
+            // installed package; the dev plugin keeps running from its directory.
+            if (pkg) {
+              await commitMarketInventory(
+                root,
+                current.filter((item) => item.id !== id),
+              );
+              await removeMarketPackage(root, pkg).catch((error) =>
+                console.warn('Could not remove market package files', error),
+              );
+            }
+            return snapshot();
+          }
           if (!pkg || liveDirectories.get(id) !== pkg.directory) return;
           const entry = loader.resolve(id);
           const wasDisabled = entry.disabled;

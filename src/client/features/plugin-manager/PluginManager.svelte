@@ -28,10 +28,11 @@
   } from './plugin-display';
   import { metadataRows } from '../../utils/format';
 
-  let { plugins, busy, market, onInstall, onInstallLocal, onToggle, onToggleAll, onUninstall }: {
+  let { plugins, busy, market, onRefresh, onInstall, onInstallLocal, onToggle, onToggleAll, onUninstall }: {
     plugins: PluginInfo[];
     busy: boolean;
-    onUninstall: (id: string, version: string) => Promise<void>;
+    onRefresh: () => Promise<void>;
+    onUninstall: (id: string) => Promise<void>;
     market: MarketClient;
     onInstall: MarketClient['install'];
     onInstallLocal: (file: File) => Promise<void>;
@@ -98,6 +99,19 @@
     return () => clearTimeout(timer);
   });
 
+  async function refreshAll() {
+    await Promise.allSettled([
+      onRefresh(),
+      browser.loadUpdates(),
+      (async () => {
+        if (!browser.sources || browser.sourceError || !browser.source)
+          await browser.load();
+        else
+          await browser.search(browser.query, browser.page, true);
+      })(),
+    ]);
+  }
+
   const installFromMarket: MarketClient['install'] = async (target) => {
     const response = await onInstall(target);
     browser.applyInstalled(response.installed);
@@ -135,7 +149,7 @@
             导入本地插件
             <input class="sr-only" type="file" accept=".tgz" disabled={busy} onchange={(event) => chooseFile(event.currentTarget)} />
           </label>
-          <button class="icon-button" type="button" aria-label="刷新" title="刷新" onclick={() => tab = 'discover'}>
+          <button class="icon-button" type="button" aria-label="刷新" title="刷新" onclick={() => void refreshAll()}>
             <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <Menu positioning={{ placement: 'bottom-end' }} onSelect={({ value }) => selectMenuItem(value)}>
@@ -298,6 +312,9 @@
               {#each metadataRows(plugin.metadata?.version, plugin.metadata) as row (row.label)}
                 <dt>{row.label}</dt><dd>{row.value}</dd>
               {/each}
+              {#if plugin.client?.requires?.length}
+                <dt>依赖</dt><dd>{plugin.client.requires.join('、')}</dd>
+              {/if}
             </dl>
             <section class="detail-section">
               <h4>分类</h4>
@@ -317,8 +334,7 @@
                 onclick={() => void onToggle(plugin.id, !plugin.enabled)}
               >{plugin.enabled ? 'Disable plugin' : 'Enable plugin'}</button>
               {#if plugin.managed && plugin.metadata}
-                {@const version = plugin.metadata.version}
-                <button type="button" class="link" disabled={busy} onclick={() => void onUninstall(plugin.id, version)}>卸载</button>
+                <button type="button" class="link" disabled={busy} onclick={() => void onUninstall(plugin.id)}>卸载</button>
               {/if}
             </footer>
           </article>

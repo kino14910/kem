@@ -197,6 +197,54 @@ test('KEM_DEV_PLUGIN loads multiple directories and reloads each client independ
   );
 });
 
+test('an unbuilt dev client does not block boot and loads once built', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kem-dev-unbuilt-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, 'plugin');
+  const id = 'dev-unbuilt';
+  await writePluginPackage(directory, {
+    name: `kem-${id}`,
+    manifest: {
+      id,
+      apiVersion: 1,
+      host: './host.mjs',
+      category: 'development',
+      tags: ['Dev'],
+      client: { root: './dist', entry: './client.js', label: 'Dev unbuilt' },
+    },
+  });
+  await withDevEnvironment(t, [directory]);
+
+  const gateway = await startGateway('null', join(root, 'profile.json'));
+  t.after(() => gateway.close());
+  const headers = { Authorization: 'Bearer ' + gateway.connection.token };
+  const runtime = async () => {
+    const response = await fetch(gateway.connection.endpoint + snapshotPath, {
+      headers,
+    });
+    return response.json();
+  };
+
+  const initial = await runtime();
+  const booting = initial.plugins.find((row) => row.id === id);
+  assert.equal(booting?.source, 'dev');
+  assert.equal(booting?.state, 'active');
+  assert.equal(booting?.client, undefined);
+
+  await mkdir(join(directory, 'dist'), { recursive: true });
+  await writeFile(
+    join(directory, 'dist', 'client.js'),
+    'export default () => 1;',
+  );
+  const next = await waitForRevision(runtime, id, undefined);
+  const loaded = next.plugins.find((row) => row.id === id);
+  assert.equal(typeof loaded.client.revision, 'string');
+  assert.equal(
+    next.clientGraph.entries.find((row) => row.id === id).kind,
+    'market',
+  );
+});
+
 test('duplicate dev plugin ids are rejected before boot', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'kem-dev-duplicate-'));
   t.after(() => rm(root, { recursive: true, force: true }));

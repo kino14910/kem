@@ -4,7 +4,7 @@
 
 在「运行时 → 发现 → 管理索引源」输入 GitHub 仓库名 `owner/kem-plugins` 或仓库首页 `https://github.com/owner/kem-plugins`。KEM 会读取该项目的默认 Pages 索引 `https://owner.github.io/kem-plugins/index.json`。请将 `owner` 换成发布者的账号或组织名。使用自定义域名或其他 HTTPS 市场时，直接填写索引文件的完整地址，例如 `https://plugins.example.org/index.json`。
 
-新 profile 没有默认源。选定源后可以搜索，并在确认对话框核对插件 ID、npm 包名、精确版本、registry 和 API 版本。首次安装默认启用。有同 ID 的历史启停记录时沿用记录，包括迁出的 `local-player`。可在运行时列表启停，或在「插件 → INSTALLED」选中市场插件并卸载。升级保留启停选择，启用中的候选版本如果激活失败，Host 会恢复旧版本。移除索引源只移除发现入口，已安装的版本仍可运行，重启后也会保留。
+新 profile 没有默认源。选定源后可以搜索，并在确认对话框核对插件 ID、npm 包名、精确版本、registry 和 API 版本。首次安装一律启用（覆盖旧的禁用记录）。可在运行时列表启停，或在「插件 → INSTALLED」选中市场插件并卸载。升级保留启停选择，启用中的候选版本如果激活失败，Host 会恢复旧版本。移除索引源只移除发现入口，已安装的版本仍可运行，重启后也会保留。
 
 Electron 设置页的会话代理只应用于 Chromium。索引由 Host 的 Node `fetch` 获取，registry 安装由 Host 启动的 npm 进程执行，两者各自走 Node/npm 网络路径。选择源和插件相当于信任其发布方。Host 插件及其依赖以当前用户身份执行，具有该用户的权限。市场支持 API v1 的 Host 模块和可选的客户端 UI 包，后者在 Renderer 的 Cordis 树中与随应用构建的插件同等运行。
 
@@ -170,14 +170,14 @@ pnpm market:generate --registry https://npm.example.org/ --title "团队插件" 
 | `POST /api/market/sources/remove` | `{ source }`                                          | `{ sources }`                 |
 | `POST /api/market/search`         | `{ source, query, page, refresh }`                    | `{ items, total, installed }` |
 | `POST /api/client-entry`          | `{ id, version, revision }`                           | `{ path }`                    |
-| `POST /api/market/uninstall`      | `{ id, version }`                                     | RuntimeSnapshot               |
-| `POST /api/market/install`        | `{ source, id, name, version, registry, apiVersion }` | `{ installed }`               |
+| `POST /api/market/uninstall`      | `{ id }`                                              | RuntimeSnapshot               |
+| `POST /api/market/install`        | `{ source, id, version }`                             | `{ installed }`               |
 
 `/api/client-entry` 需要 Bearer 认证，仅为活动插件的 `{ id, version, revision }` 签发入口路径。Chromium 原生 `import()` 该 URL；同目录的模块和资源使用相对 URL 及只读目录授权，不在 URL 中携带网关 Bearer。签发的路径不能用来查询其他修订、其他插件或调用管理 API。每次资源读取都核对运行状态和已发布资源，不会用其他字节替代旧修订。已加载的模块记录可能被 Chromium 缓存；Fiber 的 `apply`/清理（不是模块顶层）负责每次启停的资源生命周期。
 
 `revision` 是入口选择及整个发布目录（路径、文件内容）的 SHA-256 身份，不是签名。即使入口文件没变，修改相对 chunk 或图片并重新导入本地 `.tgz` 也会发布新修订；同一个归档重复导入不发布。registry 里的精确版本仍视为不可变。
 
-`source` 是索引的 URL。搜索从第 1 页起，每页 20 项，`query: ""` 匹配全部。`installed` 是插件 ID 到已安装版本的映射。安装前 Host 从已配置的索引重新解析目标，确认字段必须匹配。npm 将包装入临时目录，Host 验证锁文件和 `kem` 声明，通过后才提交安装清单。索引源位于 `profile.json.market-sources.json`，启停选择位于 `composition.json`（旧 `profile.json` 在没有组合文件时仍会导入），已安装包和 `inventory.json` 位于同级的 `market-packages/` 下。
+`source` 是索引的 URL。搜索从第 1 页起，每页 20 项，`query: ""` 匹配全部。`installed` 是插件 ID 到已安装版本的映射。安装前 Host 从已配置的索引按 `id` 和 `version` 解析目标，不校验其他确认字段；若同 ID 的已安装版本更高，则保持现状、不降级。卸载只按 `id` 移除已安装插件，不核对版本。npm 将包装入临时目录，Host 验证锁文件和 `kem` 声明，通过后才提交安装清单。索引源位于 `profile.json.market-sources.json`，启停选择位于 `composition.json`（旧 `profile.json` 在没有组合文件时仍会导入），已安装包和 `inventory.json` 位于同级的 `market-packages/` 下。
 
 ## Windows 打包验收
 

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import PluginManager from '../../src/client/features/plugin-manager/PluginManager.svelte';
 import type { MarketClient } from '../../src/client/features/marketplace/market.ts';
 import type { PluginInfo } from '../../src/shared/protocol.ts';
@@ -96,6 +96,73 @@ describe('PluginManager search integration', () => {
     await search('nothing-matches');
     expect(cards(container)).toHaveLength(0);
     expect(screen.getByText('没有匹配的插件。')).toBeTruthy();
+  });
+
+  it('header refresh reloads local and market plugins without switching tabs', async () => {
+    const onRefresh = vi.fn(async () => {});
+    const updates = vi.fn(async () => ({ updates: {} }));
+    const search = vi.fn(async () => ({ items: [], total: 0, installed: {} }));
+    const refreshMarket = {
+      ...market,
+      updates,
+      sources: async () => ({ sources: ['https://example.com/index.json'] }),
+      search,
+    } as unknown as MarketClient;
+    render(PluginManager, {
+      props: {
+        plugins,
+        busy: false,
+        market: refreshMarket,
+        onRefresh,
+        onInstall: async () => ({ installed: {} }),
+        onInstallLocal: async () => {},
+        onToggle: async () => {},
+        onToggleAll: async () => {},
+        onUninstall: async () => {},
+      },
+    });
+
+    await waitFor(() => expect(updates).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    updates.mockClear();
+
+    await fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(updates).toHaveBeenCalledTimes(1);
+    });
+    expect(search).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Disable plugin' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '选择版本安装' })).toBeNull();
+  });
+
+  it('shows client dependencies in the installed detail meta', () => {
+    const dependent: PluginInfo = {
+      ...plugins[0],
+      id: 'lyrics',
+      client: {
+        entry: './client.js',
+        label: 'Lyrics',
+        version: '1.0.0',
+        revision: 'a'.repeat(64),
+        requires: ['local-player', 'clock'],
+      },
+    };
+    const { container } = render(PluginManager, {
+      props: {
+        plugins: [dependent],
+        busy: false,
+        market,
+        onInstall: async () => ({ installed: {} }),
+        onInstallLocal: async () => {},
+        onToggle: async () => {},
+        onToggleAll: async () => {},
+        onUninstall: async () => {},
+      },
+    });
+    const meta = container.querySelector('.detail-meta');
+    expect(meta?.textContent).toContain('依赖');
+    expect(meta?.textContent).toContain('local-player、clock');
   });
 
   it('surfaces conflicting filters and keeps the query in the input', async () => {

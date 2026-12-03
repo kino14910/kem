@@ -9,6 +9,50 @@ import { bootHost, dumpComposition } from '../src/host/runtime.ts';
 const require = createRequire(import.meta.url);
 const tar = createRequire(require.resolve('npm/package.json'))('tar');
 
+test('a fresh install is enabled even with a legacy disabled selection', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'kem-install-enabled-'));
+  const profile = join(directory, 'profile.json');
+  const folder = join(directory, 'package');
+  const id = 'legacy-disabled';
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(folder);
+  await writeFile(profile, JSON.stringify({ [id]: false }));
+  await writeFile(
+    join(folder, 'package.json'),
+    JSON.stringify({
+      name: 'kem-legacy-disabled',
+      version: '1.0.0',
+      kem: { manifest: './manifest.json' },
+    }),
+  );
+  await writeFile(
+    join(folder, 'manifest.json'),
+    JSON.stringify({ id, apiVersion: 1, host: './host.mjs' }),
+  );
+  await writeFile(join(folder, 'host.mjs'), 'export default () => {};');
+  const archive = join(directory, 'plugin.tgz');
+  await tar.c({ cwd: directory, gzip: true, file: archive }, ['package']);
+  const buffer = await readFile(archive);
+
+  const host = await bootHost(profile);
+  try {
+    const snapshot = await host.installLocal(buffer);
+    const row = snapshot.plugins.find((plugin) => plugin.id === id);
+    assert.equal(row.enabled, true);
+    assert.equal(row.state, 'active');
+  } finally {
+    await host.dispose();
+  }
+  const reopened = await bootHost(profile);
+  try {
+    const row = reopened.snapshot().plugins.find((plugin) => plugin.id === id);
+    assert.equal(row.enabled, true);
+    assert.equal(row.state, 'active');
+  } finally {
+    await reopened.dispose();
+  }
+});
+
 test('market entries receive resolved config and selection at hot install, startup, and upgrade', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'kem-composition-install-'));
   const profile = join(directory, 'profile.json');

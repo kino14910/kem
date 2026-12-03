@@ -112,10 +112,10 @@
       return load();
     });
   }
-  function uninstall(id: string, version: string) {
-    if (window.confirm(`卸载 ${id} ${version}？`))
+  function uninstall(id: string) {
+    if (window.confirm(`卸载 ${id}？`))
       return refresh(async () => {
-        await market.uninstall(id, version);
+        await market.uninstall(id);
         return load();
       });
     return Promise.resolve();
@@ -138,7 +138,7 @@
   {#if snapshot && panelId}
     {#if SelectedPanel}<SelectedPanel {snapshot} />{/if}
   {:else if snapshot && pluginsPage}
-    <PluginManager plugins={snapshot.plugins} {busy} {market} onInstall={installPlugin} onInstallLocal={installLocal} onUninstall={uninstall} onToggle={(id, enabled) => refresh(() => toggle(id, enabled))} onToggleAll={toggleAll} />
+    <PluginManager plugins={snapshot.plugins} {busy} {market} onRefresh={() => refresh(load)} onInstall={installPlugin} onInstallLocal={installLocal} onUninstall={uninstall} onToggle={(id, enabled) => refresh(() => toggle(id, enabled))} onToggleAll={toggleAll} />
   {:else if snapshot}
     <PluginOverview
       plugins={snapshot.plugins}

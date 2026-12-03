@@ -1,4 +1,4 @@
-import type { ReleaseMetadata } from '../../shared/market-index';
+import type { MarketRelease, ReleaseMetadata } from '../../shared/market-index';
 
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat('zh-CN', {

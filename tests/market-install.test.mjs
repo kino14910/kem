@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startGateway } from '../src/host/gateway.ts';
 import { bootHost } from '../src/host/runtime.ts';
+import { writePluginPackage } from './helpers/plugin-package.mjs';
 
 const require = createRequire(import.meta.url);
 const npmManifest = require.resolve('npm/package.json');
@@ -508,8 +509,7 @@ test('serializes market installs and upgrades, retains old files, and activates 
     } finally {
       await gateway.close();
     }
-    assert.equal(await reopened.uninstallMarket(id, '1.0.0'), undefined);
-    await reopened.uninstallMarket(id, '2.0.0');
+    await reopened.uninstallMarket(id);
     assert.equal(
       await reopened.clientResource(id, '2.0.0', nextRevision, 'client.js'),
       undefined,
@@ -544,15 +544,15 @@ test('the migrated local-player respects both legacy profile intents on first ma
       try {
         assert.equal(state(runtime), undefined);
         await runtime.installMarket(target);
-        assert.equal(state(runtime).enabled, enabled);
-        assert.equal(state(runtime).state, enabled ? 'active' : 'disabled');
+        assert.equal(state(runtime).enabled, true);
+        assert.equal(state(runtime).state, 'active');
       } finally {
         await runtime.dispose();
       }
       const requests = f.requests.length;
       const reopened = await bootHost(f.file);
       try {
-        assert.equal(state(reopened).enabled, enabled);
+        assert.equal(state(reopened).enabled, true);
         assert.equal(
           (
             await reopened.clientResource(
@@ -562,7 +562,7 @@ test('the migrated local-player respects both legacy profile intents on first ma
               'client.js',
             )
           )?.bytes.toString(),
-          enabled ? code : undefined,
+          code,
         );
         assert.deepEqual(await json(f.file), { [pluginId]: enabled });
         assert.equal(f.requests.length, requests);
@@ -702,6 +702,83 @@ test('rejects conflicting ownership, invalid packages, and HTTPS downgrades whil
       ).length,
       1,
     );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('installing an older release keeps the higher installed version', async (t) => {
+  const f = await fixture(t);
+  const runtime = await bootHost(f.file);
+  try {
+    const newer = await f.plugin('2.0.0');
+    const older = await f.plugin('1.0.0');
+    await runtime.installMarket(newer);
+    assert.deepEqual(runtime.marketInstalled(), { [id]: '2.0.0' });
+    const before = (await json(f.inventory))[0].directory;
+    await runtime.installMarket(older);
+    assert.deepEqual(runtime.marketInstalled(), { [id]: '2.0.0' });
+    assert.equal((await json(f.inventory))[0].directory, before);
+    assert.equal(entry(runtime).metadata.version, '2.0.0');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('install under a dev directory updates the packaged release without replacing the dev plugin', async (t) => {
+  const f = await fixture(t);
+  const devDirectory = join(dirname(f.file), 'dev-plugin');
+  await writePluginPackage(devDirectory, {
+    name: 'kem-dev-sample',
+    version: '2.0.0',
+    manifest: { id, apiVersion: 1, host: './host.mjs' },
+  });
+  setEnv(t, { KEM_DEV_PLUGIN: devDirectory });
+
+  const runtime = await bootHost(f.file);
+  try {
+    await runtime.installMarket(await f.plugin('1.0.0'));
+    assert.deepEqual((await json(f.inventory))[0].version, '1.0.0');
+    assert.equal(entry(runtime).metadata.version, '2.0.0');
+    assert.deepEqual(runtime.marketInstalled(), {});
+
+    await runtime.installMarket(await f.plugin('1.1.0'));
+    assert.equal((await json(f.inventory))[0].version, '1.1.0');
+    assert.equal(entry(runtime).metadata.version, '2.0.0');
+    assert.deepEqual(runtime.marketInstalled(), {});
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('uninstall clears a packaged release overridden by a dev directory', async (t) => {
+  const f = await fixture(t);
+  {
+    const installer = await bootHost(f.file);
+    try {
+      await installer.installMarket(await f.plugin('1.0.0'));
+    } finally {
+      await installer.dispose();
+    }
+  }
+  assert.deepEqual((await json(f.inventory)).map(({ id }) => id), [id]);
+
+  const devDirectory = join(dirname(f.file), 'dev-plugin');
+  await writePluginPackage(devDirectory, {
+    name: 'kem-dev-sample',
+    version: '2.0.0',
+    manifest: { id, apiVersion: 1, host: './host.mjs' },
+  });
+  setEnv(t, { KEM_DEV_PLUGIN: devDirectory });
+
+  const runtime = await bootHost(f.file);
+  try {
+    const before = entry(runtime);
+    assert.equal(before.metadata.version, '2.0.0');
+    assert.deepEqual(runtime.marketInstalled(), {});
+    assert.ok(await runtime.uninstallMarket(id));
+    assert.equal(entry(runtime).metadata.version, '2.0.0');
+    assert.deepEqual(await json(f.inventory), []);
   } finally {
     await runtime.dispose();
   }

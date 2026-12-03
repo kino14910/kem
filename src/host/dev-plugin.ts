@@ -37,19 +37,61 @@ export function parseDevPluginDirectories(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function clientInfo(
+  declaration: DevClientDeclaration,
+  version: string,
+  artifact: ClientArtifact,
+): ClientInfo {
+  return {
+    entry: declaration.entry,
+    label: declaration.label,
+    version,
+    revision: artifact.revision,
+    ...(declaration.requires !== undefined && {
+      requires: declaration.requires,
+    }),
+  };
+}
+
+async function readOptionalDevClient(
+  directory: string,
+  declaration: DevClientDeclaration,
+  privateFiles: readonly string[],
+) {
+  try {
+    return await loadClientArtifact(directory, declaration, privateFiles);
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !('code' in error) ||
+      error.code !== 'ENOENT'
+    )
+      throw error;
+    console.warn(
+      `Dev plugin client is not built yet: ${join(directory, declaration.root)}`,
+    );
+    return undefined;
+  }
+}
+
 /** Read an unpacked plugin package for `KEM_DEV_PLUGIN`, skipping the market
  * lockfile and install steps that `marketEntry` requires. */
 export async function readDevPlugin(input: string): Promise<DevPlugin> {
   const pkg = await readPluginPackage(input);
   const manifest = pkg.manifest;
   const clientDeclaration = manifest.client;
-  const artifact =
-    clientDeclaration &&
-    (await loadClientArtifact(
-      pkg.directory,
-      clientDeclaration,
-      pkg.privateFiles,
-    ));
+  const artifact = clientDeclaration
+    ? await readOptionalDevClient(
+        pkg.directory,
+        clientDeclaration,
+        pkg.privateFiles,
+      )
+    : undefined;
+  const client = artifact &&
+    clientDeclaration && {
+      artifact,
+      info: clientInfo(clientDeclaration, pkg.version, artifact),
+    };
   return {
     id: manifest.id,
     name: pkg.name,
@@ -59,21 +101,7 @@ export async function readDevPlugin(input: string): Promise<DevPlugin> {
     plugin: pluginManifestMetadata(manifest),
     ...(pkg.configuration && { configuration: pkg.configuration }),
     ...(clientDeclaration && { clientDeclaration }),
-    ...(clientDeclaration &&
-      artifact && {
-        client: {
-          artifact,
-          info: {
-            entry: clientDeclaration.entry,
-            label: clientDeclaration.label,
-            version: pkg.version,
-            revision: artifact.revision,
-            ...(clientDeclaration.requires !== undefined && {
-              requires: clientDeclaration.requires,
-            }),
-          },
-        },
-      }),
+    ...(client && { client }),
     privateFiles: pkg.privateFiles,
   };
 }
@@ -92,28 +120,33 @@ export async function readDevPlugins(
   return [...plugins.values()];
 }
 
-/** Re-hash the client root. Returns false while the build output is unchanged. */
+/** Load or re-hash the client root. Returns false while unchanged. */
 export async function reloadDevClient(plugin: DevPlugin) {
-  if (!plugin.client || !plugin.clientDeclaration) return false;
+  if (!plugin.clientDeclaration) return false;
   const artifact = await loadClientArtifact(
     plugin.directory,
     plugin.clientDeclaration,
     plugin.privateFiles,
   );
   const previous = plugin.client;
-  if (artifact.revision === previous.info.revision) return false;
+  if (artifact.revision === previous?.info.revision) return false;
   plugin.client = {
     artifact,
-    info: { ...previous.info, revision: artifact.revision },
+    info: previous
+      ? { ...previous.info, revision: artifact.revision }
+      : clientInfo(plugin.clientDeclaration, plugin.version, artifact),
   };
   return true;
 }
 
-/** Watch the client root. Vite keeps the root directory while emptying it, so
- * a rebuild reports every rewritten file here. */
+/** Watch the client root once built; before that watch the package so the root
+ * appearing is observed. Vite keeps the root while emptying it, so a rebuild
+ * reports every rewritten file here. */
 export function watchDevPlugin(plugin: DevPlugin, onChange: () => void) {
-  if (!plugin.client || !plugin.clientDeclaration) return () => {};
-  const root = join(plugin.directory, plugin.clientDeclaration.root);
+  if (!plugin.clientDeclaration) return () => {};
+  const root = plugin.client
+    ? join(plugin.directory, plugin.clientDeclaration.root)
+    : plugin.directory;
   let timer: NodeJS.Timeout | undefined;
   let watcher: ReturnType<typeof watch> | undefined;
   try {

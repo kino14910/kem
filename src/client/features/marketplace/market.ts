@@ -53,11 +53,8 @@ export function createMarketClient(request: GatewayRequest) {
     updates: () => request<MarketUpdates>('/api/market/updates', 'POST', {}),
     installLocal: (file: File) =>
       request<RuntimeSnapshot>('/api/market/local', 'POST', file),
-    uninstall: (id: string, version: string) =>
-      request<RuntimeSnapshot>('/api/market/uninstall', 'POST', {
-        id,
-        version,
-      }),
+    uninstall: (id: string) =>
+      request<RuntimeSnapshot>('/api/market/uninstall', 'POST', { id }),
     install: (target: MarketInstall) =>
       request<MarketInstallation>('/api/market/install', 'POST', target),
   };

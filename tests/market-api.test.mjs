@@ -166,9 +166,9 @@ test('market endpoints reject malformed and oversized JSON', async () => {
       /refresh/,
     );
     await expectError(
-      await post('install', { source, ...target, apiVersion: '1' }),
+      await post('install', { source, ...target, id: 4 }),
       400,
-      /apiVersion/,
+      /id/,
     );
     await expectError(
       await post('install', { source, ...target, version: 'latest' }),
@@ -285,7 +285,7 @@ async function mockNpm(t, directory, pluginMetadata = {}) {
   };
 }
 
-test('market search and installation use the catalog confirmation and supported API version', async (t) => {
+test('market search and installation use the catalog target and supported API version', async (t) => {
   const { directory, profileFile } = await testProfile(t);
   const npm = await mockNpm(t, directory, {
     category: 'media',
@@ -370,17 +370,6 @@ test('market search and installation use the catalog confirmation and supported 
     );
     assert.equal(catalogFetches, 2);
 
-    for (const changed of [
-      { name: '@example/other' },
-      { registry: 'https://other.example.test/' },
-      { apiVersion: 2 },
-    ]) {
-      await expectError(
-        await post('install', { source, ...target, ...changed }),
-        409,
-        /confirmation/,
-      );
-    }
     await expectError(
       await post('install', { source, ...incompatible }),
       400,

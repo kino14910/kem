@@ -10,13 +10,6 @@ import type { bootHost } from './runtime.ts';
 
 import { RequestError, readBody, readBytes } from './request-body.ts';
 
-function requiredString(body: Record<string, unknown>, field: string) {
-  const value = body[field];
-  if (typeof value !== 'string' || !value.trim())
-    throw new RequestError(400, `${field} must be a non-empty string`);
-  return value;
-}
-
 function sourceField(body: Record<string, unknown>) {
   try {
     return normalizeMarketSource(body.source);
@@ -98,8 +91,7 @@ export function createMarketRoutes(
           failureStatus = 502;
           return send(200, await catalog.updates(runtime.marketInstalled()));
         }
-        case 'POST /api/client-entry':
-        case 'POST /api/market/uninstall': {
+        case 'POST /api/client-entry': {
           const { id, version, revision } = await readBody(req);
           if (
             !isMarketId(id) ||
@@ -111,39 +103,39 @@ export function createMarketRoutes(
               400,
               'An exact market plugin ID and version are required',
             );
-          if (req.url === '/api/client-entry') {
-            if (
-              typeof revision !== 'string' ||
-              !/^[0-9a-f]{64}$/.test(revision)
-            )
-              throw new RequestError(
-                400,
-                'revision must be a lowercase SHA-256 hex digest',
-              );
-            failure = 'Could not locate client entry';
-            const plugin = (await runtime.stableSnapshot()).plugins.find(
-              (row) => row.id === id,
+          if (
+            typeof revision !== 'string' ||
+            !/^[0-9a-f]{64}$/.test(revision)
+          )
+            throw new RequestError(
+              400,
+              'revision must be a lowercase SHA-256 hex digest',
             );
-            const client = plugin?.client;
-            if (
-              plugin?.state !== 'active' ||
-              !client ||
-              client.version !== version ||
-              client.revision !== revision
-            )
-              return send(404, { error: 'Client artifact unavailable' });
-            return send(200, {
-              path: issuePath(id, version, revision, client.entry),
-            });
-          }
+          failure = 'Could not locate client entry';
+          const plugin = (await runtime.stableSnapshot()).plugins.find(
+            (row) => row.id === id,
+          );
+          const client = plugin?.client;
+          if (
+            plugin?.state !== 'active' ||
+            !client ||
+            client.version !== version ||
+            client.revision !== revision
+          )
+            return send(404, { error: 'Client artifact unavailable' });
+          return send(200, {
+            path: issuePath(id, version, revision, client.entry),
+          });
+        }
+        case 'POST /api/market/uninstall': {
+          const { id } = await readBody(req);
+          if (!isMarketId(id) || id !== id.trim())
+            throw new RequestError(400, 'A valid market plugin ID is required');
           failure = 'Could not uninstall the market plugin';
-          const snapshot = await runtime.uninstallMarket(id, version);
+          const snapshot = await runtime.uninstallMarket(id);
           return snapshot
             ? send(200, snapshot)
-            : send(409, {
-                error:
-                  'Installed market version changed. Refresh and try again.',
-              });
+            : send(409, { error: 'Market plugin is not installed' });
         }
         case 'POST /api/market/local': {
           const archive = await readBytes(req, MAX_LOCAL_ARCHIVE_BYTES);
@@ -163,7 +155,7 @@ export function createMarketRoutes(
         case 'POST /api/market/install': {
           const body = await readBody(req);
           const source = sourceField(body);
-          const { id, version, apiVersion } = body;
+          const { id, version } = body;
           if (!isMarketId(id))
             throw new RequestError(400, 'id must be a valid market plugin ID');
           if (!isMarketVersion(version))
@@ -172,34 +164,9 @@ export function createMarketRoutes(
               'version must be an exact semantic version',
             );
 
-          const name = requiredString(body, 'name');
-          const registry = requiredString(body, 'registry');
-
-          if (
-            typeof apiVersion !== 'number' ||
-            !Number.isSafeInteger(apiVersion) ||
-            apiVersion < 1
-          )
-            throw new RequestError(
-              400,
-              'apiVersion must be a positive integer',
-            );
-
           failure = 'Could not resolve the market plugin';
           failureStatus = 502;
           const target = await catalog.resolve(source, id, version);
-          if (
-            target.id !== id ||
-            target.version !== version ||
-            target.name !== name ||
-            target.registry !== registry ||
-            target.apiVersion !== apiVersion
-          ) {
-            throw new RequestError(
-              409,
-              'Market plugin confirmation does not match the catalog. Refresh and confirm again.',
-            );
-          }
           if (target.apiVersion !== 1)
             throw new RequestError(
               400,

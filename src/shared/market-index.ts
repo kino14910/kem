@@ -1,3 +1,4 @@
+import { parseClientRequires } from './client-graph.ts';
 import { parsePluginMetadata } from './plugin-metadata.ts';
 import type { PluginCategory } from './plugin-metadata.ts';
 
@@ -18,6 +19,7 @@ export interface ReleaseMetadata {
 
 export interface MarketRelease extends MarketTarget {
   metadata?: ReleaseMetadata;
+  requires?: string[];
 }
 
 export interface MarketItem {
@@ -308,6 +310,7 @@ export function parseMarketIndex(input: unknown): MarketIndex {
           throw new Error(`Duplicate market version for ${id}: ${version}`);
         seen.add(version);
         const metadata = parseReleaseMetadata(entry.metadata);
+        const requires = parseClientRequires(entry.requires);
         return {
           id,
           name,
@@ -315,6 +318,7 @@ export function parseMarketIndex(input: unknown): MarketIndex {
           registry: normalizeMarketRegistry(entry.registry),
           apiVersion,
           ...(metadata && { metadata }),
+          ...(requires.length && { requires }),
         };
       });
       const plugin = parsePluginMetadata(
